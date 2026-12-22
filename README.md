@@ -6,25 +6,29 @@ A photorealistic-style tactical FPS that runs entirely in the browser — no dow
 
 ## About the game
 
-Deploy into the war-torn Al-Rashid district at sunset. Survive escalating waves of insurgents, shock troopers, marksmen, and armored juggernauts. Chain kills, call in precision airstrikes, and upgrade your arsenal as you climb the levels.
+Deploy into 3 vast combat zones — the Al-Rashid district at sunset, a storm-battered harbor, and a windswept highlands plateau. Drop into 4 tactical game modes and fight through escalating enemy types: insurgents, shock troopers, marksmen, armored juggernauts, and enemy vehicles. Chain kills, call in precision airstrikes, and customize your operator and loadout.
 
 ### Features
-- **4 weapons** — M4A1 SOPMOD II (auto rifle), MP7A2 (SMG), M870 Breach Tactical (shotgun), AX-50 Intervention (sniper) with full ADS, recoil, spread, and damage falloff modeling
+- **8 weapons** — M4A1, MP7, M870, AX-50, AK-47, P90, MK14, and RPG, each with full ADS, recoil, spread, and damage-falloff modeling
+- **3 maps** — Al-Rashid, Harbor, Highlands, each with its own skyline, lighting, and cover layout
+- **4 game modes** — Survival, Team Deathmatch, Domination, and Extraction
 - **4 difficulties** — Recruit, Regular, Hardened, Veteran with score multipliers
-- **8-level campaign** with escalating enemy types and objectives
+- **8 operator gadgets** — frag, semtex, flashbang, smoke, claymore, stim, UAV, and airstrike
+- **Perks & loadout** — operator perks, weapon/operator skins, in-field weapon switching, field upgrades between levels
+- **3D PBR HD engine** — photogrammetry-style 2K materials, dynamic shadows, Unreal-style bloom, particle effects (smoke, sparks, blood, debris)
+- **Vehicles** — enemy and friendly vehicles in select modes
 - **Procedural audio engine** — Web Audio synthesized gunfire, impacts, explosions, and UI sounds (no audio files needed)
-- **AAA-style rendering** — PBR textures, dynamic shadows, Unreal bloom post-processing, particle effects (smoke, sparks, blood, debris)
-- **Full HUD** — sector radar, compass, kill feed, hitmarkers, medals, health/armor bars, airstrike streaks
-- **Upgrades & credits** — damage, mag size, reload speed, armor, movement, grenades
-- **Touch controls** — virtual joysticks, look-drag, aim assist for mobile play
-- **Mobile landscape mode** — rotate-device prompt, automatic landscape lock, safe-area insets for notched phones
-- **Fullscreen mode** — toggle button in the menu/pause screen, plus an optional "fullscreen on deploy" setting
-- **Settings** — sensitivity, FOV, quality presets, volume, invert Y
+- **Full HUD** — sector radar, compass, kill feed, hitmarkers, medals, health/armor bars, gadget quick-bar, airstrike streaks
+- **Touch controls** — floating joystick, look-drag, fire/ADS/jump/reload/crouch/grenade/melee/airstrike buttons, weapon pills for mobile play
+- **Mobile landscape mode** — fullscreen + landscape lock on deploy, rotate-device prompt, safe-area insets for notched phones
+- **Fullscreen mode** — toggle button in the menu/pause screen
+- **Settings** — sensitivity, FOV, quality presets, volume, invert Y, touch-mode, landscape lock
 
 ### Controls
-- **WASD** move · **Mouse** look · **Click** fire · **R** reload
-- **Right-click / Shift** aim down sights · **C** crouch · **G** grenade
-- **1–4 / wheel** switch weapon · **X** airstrike (5-kill streak) · **ESC** pause
+- **WASD** move · **Mouse** look · **Click / LMB** fire · **R** reload · **F** melee
+- **Right-click / RMB** aim down sights · **C** crouch · **Space** jump
+- **1–8** switch weapon · **G** frag · **H** semtex · **J** flash · **K** smoke · **L** claymore · **B** stim · **U** UAV · **X** airstrike
+- **T** toggle laser · **ESC** pause
 
 ## Development
 
