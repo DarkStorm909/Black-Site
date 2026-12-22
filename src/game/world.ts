@@ -33,6 +33,8 @@ export interface FireSource {
   scale: number;
   light?: THREE.PointLight;
   phase: number;
+  lampOnly?: boolean;
+  color?: number;
 }
 
 export interface RayHit {
@@ -43,7 +45,15 @@ export interface RayHit {
   collider: Collider;
 }
 
+export interface MapZone { name: string; x: number; z: number; r: number }
+
 export interface WorldData {
+  bounds: number;
+  zones: MapZone[];
+  menuCam: { pos: [number, number, number]; look: [number, number, number]; sway: number };
+  weather: 'none' | 'snow';
+  exposure: number;
+  mapId: string;
   colliders: Collider[];
   ramps: Ramp[];
   barrels: Barrel[];
@@ -51,7 +61,6 @@ export interface WorldData {
   smokeColumns: THREE.Vector3[];
   spawnPoints: THREE.Vector3[];
   ammoCrates: THREE.Vector3[];
-  objectives?: THREE.Vector3[];
   playerStart: THREE.Vector3;
   sunLight: THREE.DirectionalLight;
   skyMat: THREE.ShaderMaterial;
@@ -1109,6 +1118,24 @@ export function buildWorld(scene: THREE.Scene, tex: TextureSet, shadowMapSize = 
     spawnPoints,
     ammoCrates,
     playerStart: new THREE.Vector3(0, 0, 26),
+    bounds: 49.5,
+    mapId: 'alrashid',
+    weather: 'none',
+    exposure: 1.02,
+    menuCam: { pos: [4.2, 2.3, 15], look: [-3, 3.4, -28], sway: 1 },
+    zones: [
+      { name: 'OVERWATCH POST ALPHA', x: 7.2, z: -28, r: 8 },
+      { name: 'OVERWATCH POST BRAVO', x: -7.2, z: 27, r: 8 },
+      { name: 'CENTRAL CROSSROADS', x: 0, z: 0, r: 17 },
+      { name: 'SOUTH PLAZA — INSERTION POINT', x: 0, z: 30, r: 15 },
+      { name: 'NORTH BOULEVARD — MOSQUE VIEW', x: 0, z: -32, r: 15 },
+      { name: 'WEST MARKET QUARTER', x: -30, z: 0, r: 17 },
+      { name: 'EAST FUEL ALLEY', x: 30, z: 0, r: 17 },
+      { name: 'NORTH-WEST TENEMENTS', x: -30, z: -30, r: 19 },
+      { name: 'HOTEL AL-NOUR BLOCK', x: 30, z: -30, r: 19 },
+      { name: 'SOUTH-WEST BAZAAR', x: -30, z: 30, r: 19 },
+      { name: 'SOUTH-EAST APARTMENTS', x: 30, z: 30, r: 19 },
+    ],
     sunLight,
     skyMat,
     update: (time: number, playerPos: THREE.Vector3) => {
@@ -1314,8 +1341,9 @@ export function resolvePlayerCollision(world: WorldData, pos: THREE.Vector3, rad
     }
   }
   // Hard outer safety clamp
-  pos.x = Math.max(-49.5, Math.min(49.5, pos.x));
-  pos.z = Math.max(-49.5, Math.min(49.5, pos.z));
+  const bd = world.bounds - 0.1;
+  pos.x = Math.max(-bd, Math.min(bd, pos.x));
+  pos.z = Math.max(-bd, Math.min(bd, pos.z));
 }
 
 // AI helper: check if circle at (x,z) at feet height y is blocked
@@ -1335,7 +1363,7 @@ export function isCircleBlocked(world: WorldData, x: number, z: number, y: numbe
     const nx = lx - qx, nz = lz - qz;
     if (nx * nx + nz * nz < radius * radius) return true;
   }
-  if (Math.abs(x) > 49 || Math.abs(z) > 49) return true;
+  if (Math.abs(x) > world.bounds - 0.5 || Math.abs(z) > world.bounds - 0.5) return true;
   return false;
 }
 

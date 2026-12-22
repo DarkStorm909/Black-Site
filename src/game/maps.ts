@@ -1,170 +1,277 @@
 import * as THREE from 'three';
-import { MapId, SurfaceType } from './config';
-import { TextureSet, boxGeo, makeSignTexture } from './textures';
-import { WorldData, Collider, Ramp, Barrel, FireSource, raycastWorld, raySphere, hasLineOfSight, getGroundHeightAt, resolvePlayerCollision, isCircleBlocked } from './world';
-import { buildDetailedSedan, buildDetailedHumvee, buildPickupTechnical, SedanVariant } from './vehicles';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { SurfaceType } from './types';
+import { TextureSet, boxGeo } from './textures';
+import { Barrel, Collider, FireSource, MapZone, WorldData, buildWorld, isCircleBlocked } from './world';
+import { MapId } from './content';
+import { buildDetailedHumvee, buildDetailedSedan, buildPickupTechnical } from './vehicles';
 
-export interface BuildWorldOpts {
-  mapId: MapId;
-  shadowSize: number;
-  isMobile: boolean;
-  textures: TextureSet;
+export function buildMapWorld(scene: THREE.Scene, tex: TextureSet, mapId: MapId, shadowSize: number, isMobile: boolean): WorldData {
+  if (mapId === 'alrashid') return buildWorld(scene, tex, shadowSize, isMobile);
+  return buildProcedural(scene, tex, mapId, shadowSize, isMobile);
 }
 
-interface BuilderContext {
-  scene: THREE.Scene;
-  tex: TextureSet;
-  colliders: Collider[];
-  ramps: Ramp[];
-  barrels: Barrel[];
-  fires: FireSource[];
-  smokeColumns: THREE.Vector3[];
-  spawnPoints: THREE.Vector3[];
-  ammoCrates: THREE.Vector3[];
-  objectives: THREE.Vector3[];
-  contactShadows: { x: number; z: number; sx: number; sz: number; y: number; ry: number }[];
-  batches: Map<string, { mat: THREE.Material; items: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; rx: number; rz: number }[]; shadow: boolean }>;
-  skyMat: THREE.ShaderMaterial;
-  sunDir: THREE.Vector3;
-  isMobile: boolean;
-}
-
-function createCtx(scene: THREE.Scene, opts: BuildWorldOpts, skyUniforms: { top: string; mid: string; horizon: string; sun: string; cloudDark: string; cloudLit: string }, sunDir: THREE.Vector3, fogColor: number, fogDensity: number) {
-  scene.background = new THREE.Color(fogColor);
-  scene.fog = new THREE.FogExp2(fogColor, fogDensity);
-  scene.environment = opts.textures.envMap;
-  scene.environmentIntensity = 0.32;
-
-  const hemi = new THREE.HemisphereLight(0x93b6d4, 0x5d4733, 0.56);
-  scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xffa954, 4.2);
-  sun.position.copy(sunDir).multiplyScalar(140);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(opts.shadowSize, opts.shadowSize);
-  sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
-  sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
-  sun.shadow.camera.near = 10; sun.shadow.camera.far = 340;
-  sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.04;
-  scene.add(sun); scene.add(sun.target);
-  const fill = new THREE.DirectionalLight(0x6c98c0, 0.25);
-  fill.position.set(45, 40, 65);
-  scene.add(fill);
-
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { uSunDir: { value: sunDir.clone() }, uTime: { value: 0 }, uTop: { value: new THREE.Color(skyUniforms.top) }, uMid: { value: new THREE.Color(skyUniforms.mid) }, uHor: { value: new THREE.Color(skyUniforms.horizon) }, uSunCol: { value: new THREE.Color(skyUniforms.sun) }, uCloudD: { value: new THREE.Color(skyUniforms.cloudDark) }, uCloudL: { value: new THREE.Color(skyUniforms.cloudLit) } },
-    vertexShader: `varying vec3 vDir; void main(){ vDir=normalize(position); vec4 p=projectionMatrix*modelViewMatrix*vec4(position,1.0); gl_Position=p.xyww; }`,
-    fragmentShader: `
-      varying vec3 vDir;
-      uniform vec3 uSunDir, uTop, uMid, uHor, uSunCol, uCloudD, uCloudL;
-      uniform float uTime;
-      float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
-      float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
-      float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<5;i++){v+=a*noise(p);p*=2.03;a*=0.5;} return v; }
-      void main(){
-        vec3 d=normalize(vDir); float h=max(d.y,0.0);
-        vec3 col=mix(uHor,uMid,smoothstep(0.0,0.22,h));
-        col=mix(col,uTop,smoothstep(0.14,0.78,h));
-        float sd=max(dot(d,normalize(uSunDir)),0.0);
-        col+=uSunCol*pow(sd,16.0)*0.55;
-        col+=uSunCol*pow(sd,110.0)*1.4;
-        col+=vec3(3.0,2.2,1.2)*smoothstep(0.999,0.9995,sd);
-        if(d.y>0.015){
-          vec2 uv=d.xz/(d.y+0.14)*1.35+vec2(uTime*0.004,0.0);
-          float c=fbm(uv*1.4); float cov=smoothstep(0.43,0.74,c); float lit=pow(sd,3.0);
-          vec3 cc=mix(uCloudD,uCloudL,smoothstep(0.45,0.85,fbm(uv*2.7+2.0))*(0.4+lit));
-          col=mix(col,cc,cov*smoothstep(0.015,0.12,d.y)*0.85);
-        }
-        col=mix(col,uHor*0.92,(1.0-smoothstep(0.0,0.13,h))*0.5);
-        gl_FragColor=vec4(col,1.0);
-      }
-    `,
-  });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 40, 24), skyMat);
-  sky.frustumCulled = false; sky.renderOrder = -10;
-  scene.add(sky);
-
-  return {
-    scene, tex: opts.textures,
-    colliders: [], ramps: [], barrels: [], fires: [], smokeColumns: [], spawnPoints: [], ammoCrates: [], objectives: [],
-    contactShadows: [], batches: new Map(), skyMat, sunDir, isMobile: opts.isMobile,
+// ------------------------------------------------------------------ utilities
+function mulberry(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-function makeCtxHelpers(C: BuilderContext) {
-  const { scene, tex } = C;
+function canvas2d(w: number, h: number) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return { c, ctx: c.getContext('2d')! };
+}
+
+function heightToNormal(h: Float32Array, W: number, H: number, strength: number): THREE.CanvasTexture {
+  const { c, ctx } = canvas2d(W, H);
+  const img = ctx.createImageData(W, H);
+  const at = (x: number, y: number) => h[Math.max(0, Math.min(H - 1, y)) * W + ((x + W) % W)];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * strength;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+      let nx = -dx, ny = -dy, nz = 1;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      nx /= l; ny /= l; nz /= l;
+      const i = (y * W + x) * 4;
+      img.data[i] = (nx * 0.5 + 0.5) * 255;
+      img.data[i + 1] = (ny * 0.5 + 0.5) * 255;
+      img.data[i + 2] = (nz * 0.5 + 0.5) * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.anisotropy = 8;
+  return t;
+}
+
+// ------------------------------------------------------------------ container textures
+let ribNormal: THREE.CanvasTexture | null = null;
+function getRibNormal() {
+  if (ribNormal) return ribNormal;
+  const W = 1024, H = 256;
+  const h = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const rail = y < 16 || y > H - 18;
+      const rib = 0.5 + 0.5 * Math.cos((x / W) * Math.PI * 2 * 54);
+      h[y * W + x] = rail ? 1.0 : rib * 0.85 + Math.random() * 0.03;
+    }
+  }
+  ribNormal = heightToNormal(h, W, H, 2.6);
+  return ribNormal;
+}
+
+function containerMaterials(hex: string, tex: TextureSet): THREE.MeshStandardMaterial[] {
+  const side = canvas2d(1024, 256);
+  {
+    const ctx = side.ctx;
+    ctx.fillStyle = hex; ctx.fillRect(0, 0, 1024, 256);
+    for (let x = 0; x < 1024; x++) {
+      const rib = Math.cos((x / 1024) * Math.PI * 2 * 54);
+      ctx.fillStyle = rib > 0 ? `rgba(255,255,255,${0.07 * rib})` : `rgba(0,0,0,${-0.14 * rib})`;
+      ctx.fillRect(x, 16, 1, 222);
+    }
+    // top & bottom steel rails
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(0, 0, 1024, 16); ctx.fillRect(0, 238, 1024, 18);
+    // rust streaks & dust toward the bottom
+    for (let i = 0; i < 70; i++) {
+      const x = Math.random() * 1024, w = 4 + Math.random() * 26;
+      const g = ctx.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0, 'rgba(120,60,24,0)');
+      g.addColorStop(1, `rgba(120,64,28,${0.1 + Math.random() * 0.22})`);
+      ctx.fillStyle = g; ctx.fillRect(x, 0, w, 256);
+    }
+    for (let i = 0; i < 26; i++) {
+      ctx.fillStyle = `rgba(110,58,26,${0.1 + Math.random() * 0.28})`;
+      ctx.beginPath(); ctx.ellipse(Math.random() * 1024, 200 + Math.random() * 56, 8 + Math.random() * 40, 4 + Math.random() * 12, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.font = 'bold 40px monospace';
+    ctx.fillText('MSCU ' + (400000 + Math.floor(Math.random() * 499999)) + ' 7', 60, 80);
+    ctx.font = 'bold 26px monospace';
+    ctx.fillText('45G1   MAX GROSS 30480 KG', 60, 114);
+    ctx.fillRect(760, 44, 190, 10);
+    ctx.font = 'bold 44px sans-serif';
+    ctx.fillText('KHARZAN LINES', 560, 190);
+    for (let i = 0; i < 1600; i++) {
+      ctx.fillStyle = `rgba(0,0,0,${Math.random() * 0.12})`;
+      ctx.fillRect(Math.random() * 1024, Math.random() * 256, 2 + Math.random() * 3, 1);
+    }
+  }
+  const end = canvas2d(256, 256);
+  {
+    const ctx = end.ctx;
+    ctx.fillStyle = hex; ctx.fillRect(0, 0, 256, 256);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(0, 0, 256, 14); ctx.fillRect(0, 242, 256, 14);
+    ctx.fillRect(0, 0, 14, 256); ctx.fillRect(242, 0, 14, 256); ctx.fillRect(126, 14, 4, 228);
+    for (const x of [44, 84, 172, 212]) {
+      ctx.fillStyle = 'rgba(190,190,195,0.78)'; ctx.fillRect(x - 3, 20, 6, 216);
+      ctx.fillStyle = 'rgba(40,40,44,0.9)'; ctx.fillRect(x - 9, 118, 18, 14);
+    }
+    for (let i = 0; i < 18; i++) {
+      ctx.fillStyle = `rgba(116,60,26,${0.1 + Math.random() * 0.22})`;
+      ctx.fillRect(Math.random() * 256, 140 + Math.random() * 100, 10 + Math.random() * 40, 3 + Math.random() * 8);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.font = 'bold 15px monospace'; ctx.fillText('45G1', 24, 244);
+  }
+  const roof = canvas2d(512, 128);
+  {
+    const ctx = roof.ctx;
+    ctx.fillStyle = hex; ctx.fillRect(0, 0, 512, 128);
+    for (let x = 0; x < 512; x++) {
+      const rib = Math.cos((x / 512) * Math.PI * 2 * 27);
+      ctx.fillStyle = rib > 0 ? `rgba(255,255,255,${0.06 * rib})` : `rgba(0,0,0,${-0.12 * rib})`;
+      ctx.fillRect(x, 0, 1, 128);
+    }
+    for (let i = 0; i < 400; i++) { ctx.fillStyle = `rgba(150,120,90,${Math.random() * 0.2})`; ctx.fillRect(Math.random() * 512, Math.random() * 128, 3, 2); }
+  }
+  const mk = (cv: HTMLCanvasElement, norm: THREE.Texture | null) => {
+    const t = new THREE.CanvasTexture(cv);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    return new THREE.MeshStandardMaterial({ map: t, normalMap: norm || undefined, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.58, metalness: 0.42, envMap: tex.envMap, envMapIntensity: 0.6 });
+  };
+  const sideM = mk(side.c, getRibNormal());
+  const endM = mk(end.c, null);
+  const roofM = mk(roof.c, null);
+  return [endM, endM, roofM, roofM, sideM, sideM];
+}
+
+function snowMaterial(tex: TextureSet): THREE.MeshStandardMaterial {
+  const { c, ctx } = canvas2d(512, 512);
+  ctx.fillStyle = '#e8eff6'; ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 260; i++) {
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 40 + Math.random() * 70);
+    g.addColorStop(0, `rgba(150,178,214,${0.12 + Math.random() * 0.14})`);
+    g.addColorStop(1, 'rgba(150,178,214,0)');
+    ctx.save(); ctx.translate(Math.random() * 512, Math.random() * 512); ctx.fillStyle = g; ctx.fillRect(-120, -120, 240, 240); ctx.restore();
+  }
+  for (let i = 0; i < 5000; i++) {
+    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.7)' : 'rgba(120,150,190,0.22)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 512, 1.6, 1.6);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 0.9, roughness: 0.82, metalness: 0, envMap: tex.envMap, envMapIntensity: 0.35 });
+}
+
+// ------------------------------------------------------------------ sky
+interface SkyParams {
+  horizon: number[]; mid: number[]; zenith: number[]; sunCol: number[]; cloudDark: number[]; cloudLit: number[];
+  sunDir: THREE.Vector3; cover: number; aurora: number; stars: number;
+}
+
+function makeSky(p: SkyParams) {
+  const v = (a: number[]) => new THREE.Vector3(a[0], a[1], a[2]);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: {
+      uSunDir: { value: p.sunDir.clone() }, uTime: { value: 0 }, uHorizon: { value: v(p.horizon) }, uMid: { value: v(p.mid) }, uZenith: { value: v(p.zenith) },
+      uSunCol: { value: v(p.sunCol) }, uCloudDark: { value: v(p.cloudDark) }, uCloudLit: { value: v(p.cloudLit) }, uCover: { value: p.cover }, uAurora: { value: p.aurora }, uStars: { value: p.stars },
+    },
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
+    fragmentShader: `
+      varying vec3 vDir; uniform vec3 uSunDir; uniform float uTime; uniform vec3 uHorizon, uMid, uZenith, uSunCol, uCloudDark, uCloudLit; uniform float uCover, uAurora, uStars;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453123); }
+      float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+      float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<5;i++){ v+=a*noise(p); p*=2.03; a*=0.5; } return v; }
+      void main(){
+        vec3 d = normalize(vDir); float h = max(d.y, 0.0);
+        vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.2, h));
+        col = mix(col, uZenith, smoothstep(0.14, 0.75, h));
+        float sd = max(dot(d, normalize(uSunDir)), 0.0);
+        col += uSunCol * (pow(sd, 14.0) * 0.5 + pow(sd, 120.0) * 1.2 + smoothstep(0.9992, 0.9997, sd) * 3.0);
+        if (d.y > 0.02) {
+          if (uStars > 0.0) {
+            vec2 sp = d.xz / (d.y + 0.25) * 70.0; float s = hash(floor(sp));
+            col += vec3(step(0.987, s) * uStars * smoothstep(0.12, 0.4, h)) * (0.55 + 0.45 * sin(uTime * 2.0 + s * 40.0));
+          }
+          if (uAurora > 0.0) {
+            float band = fbm(vec2(d.x * 3.2 + uTime * 0.03, d.z * 3.2 - uTime * 0.02));
+            float a = smoothstep(0.38, 0.72, band) * smoothstep(0.1, 0.35, h) * smoothstep(0.95, 0.45, h);
+            vec3 ac = mix(vec3(0.1, 1.0, 0.5), vec3(0.45, 0.3, 1.0), smoothstep(0.2, 0.75, h));
+            col += ac * a * uAurora * (0.55 + 0.45 * sin(d.x * 18.0 + uTime * 0.5));
+          }
+          vec2 uv = d.xz / (d.y + 0.14) * 1.35 + vec2(uTime * 0.004, 0.0);
+          float c = fbm(uv * 1.4);
+          float cov = smoothstep(1.0 - uCover, 1.0 - uCover + 0.3, c);
+          float lit = pow(sd, 3.0);
+          vec3 cc = mix(uCloudDark, uCloudLit, smoothstep(0.45, 0.85, fbm(uv * 2.7 + 2.0)) * (0.4 + lit));
+          col = mix(col, cc, cov * smoothstep(0.015, 0.12, d.y) * 0.85);
+        }
+        col = mix(col, uHorizon * 0.95, (1.0 - smoothstep(0.0, 0.12, h)) * 0.5);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(800, 40, 24), mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -10;
+  return { mesh, mat };
+}
+
+// ------------------------------------------------------------------ geometry kit
+const plainBoxCache = new Map<string, THREE.BufferGeometry>();
+function plainBox(w: number, h: number, d: number) {
+  const k = `${w.toFixed(3)}_${h.toFixed(3)}_${d.toFixed(3)}`;
+  let g = plainBoxCache.get(k);
+  if (!g) { g = new THREE.BoxGeometry(w, h, d); plainBoxCache.set(k, g); }
+  return g;
+}
+
+interface SolidOpts { yaw?: number; s?: SurfaceType; move?: boolean; bullet?: boolean; walk?: boolean; mpt?: number; shadow?: boolean }
+
+function createKit(scene: THREE.Scene, tex: TextureSet) {
+  const colliders: Collider[] = [];
+  const barrels: Barrel[] = [];
+  const fires: FireSource[] = [];
+  const smoke: THREE.Vector3[] = [];
 
   const addCol = (cx: number, cy: number, cz: number, w: number, h: number, d: number, yaw = 0, mat: SurfaceType = 'concrete', move = true, walk = true, bullet = true) => {
     const c: Collider = { cx, cy, cz, hw: w / 2, hh: h / 2, hd: d / 2, yaw, cos: Math.cos(yaw), sin: Math.sin(yaw), mat, blocksMove: move, walkable: walk, blocksBullet: bullet };
-    C.colliders.push(c);
+    colliders.push(c);
     return c;
   };
-  const bBox = (mat: THREE.Material, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, shadow = true, rx = 0, rz = 0) => {
-    const key = (mat as unknown as { uuid: string }).uuid + (shadow ? 's' : 'n');
-    if (!C.batches.has(key)) C.batches.set(key, { mat, items: [], shadow });
-    C.batches.get(key)!.items.push({ x, y, z, sx, sy, sz, ry, rx, rz });
-  };
-  const solidBox = (x: number, yBottom: number, z: number, w: number, h: number, d: number, mat: THREE.Material, opts: { yaw?: number; sMat?: SurfaceType; move?: boolean; bullet?: boolean; walk?: boolean; mpt?: number; shadow?: boolean } = {}) => {
-    const m = new THREE.Mesh(boxGeo(w, h, d, opts.mpt ?? 3), mat);
-    m.position.set(x, yBottom + h / 2, z);
-    m.rotation.y = opts.yaw || 0;
-    m.castShadow = opts.shadow ?? true;
-    m.receiveShadow = true;
-    scene.add(m);
-    return { mesh: m, col: addCol(x, yBottom + h / 2, z, w, h, d, opts.yaw || 0, opts.sMat || 'concrete', opts.move ?? true, opts.walk ?? true, opts.bullet ?? true) };
-  };
-  const addContact = (x: number, z: number, sx: number, sz: number, y = 0.018, ry = 0) => C.contactShadows.push({ x, z, sx, sz, y, ry });
 
-  const ground = (mat: THREE.Material, size = 900, tile = 100) => {
-    const geo = new THREE.PlaneGeometry(size, size);
-    const uv = geo.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * tile, uv.getY(i) * tile);
+  const solid = (x: number, yb: number, z: number, w: number, h: number, d: number, mat: THREE.Material | THREE.Material[], o: SolidOpts = {}) => {
+    const geo = Array.isArray(mat) ? plainBox(w, h, d) : boxGeo(w, h, d, o.mpt ?? 3);
     const m = new THREE.Mesh(geo, mat);
-    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, yb + h / 2, z);
+    m.rotation.y = o.yaw || 0;
+    m.castShadow = o.shadow ?? true;
     m.receiveShadow = true;
     scene.add(m);
+    const c = addCol(x, yb + h / 2, z, w, h, d, o.yaw || 0, o.s || 'concrete', o.move ?? true, o.walk ?? true, o.bullet ?? true);
+    return { mesh: m, col: c };
   };
 
-  const jersey = (x: number, z: number, ry = 0, length = 3.4) => {
-    const s = new THREE.Shape();
-    s.moveTo(-0.38, 0); s.lineTo(0.38, 0); s.lineTo(0.38, 0.11); s.lineTo(0.17, 0.40);
-    s.lineTo(0.13, 0.88); s.lineTo(-0.13, 0.88); s.lineTo(-0.17, 0.40); s.lineTo(-0.38, 0.11); s.closePath();
-    const g = new THREE.ExtrudeGeometry(s, { depth: length, bevelEnabled: false });
-    g.translate(0, 0, -length / 2);
-    const uv = g.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 0.33, uv.getY(i) * 0.33);
-    const m = new THREE.Mesh(g, tex.concrete);
-    m.position.set(x, 0, z); m.rotation.y = ry;
-    m.castShadow = true; m.receiveShadow = true;
-    scene.add(m);
-    bBox(tex.trimConcrete, x, 0.75, z, 0.28, 0.12, length * 0.94, ry, false);
-    addCol(x, 0.44, z, 0.76, 0.88, length, ry, 'concrete');
-    addContact(x, z, 2.4, length + 1.2, 0.016, ry);
+  // octagonal collision for round structures (two boxes rotated 45deg)
+  const roundCol = (x: number, z: number, r: number, h: number, mat: SurfaceType = 'metal') => {
+    const s = r * 1.848;
+    addCol(x, h / 2, z, s, h, s, 0, mat);
+    addCol(x, h / 2, z, s, h, s, Math.PI / 4, mat);
   };
 
-  const sandbagWall = (bags: THREE.Matrix4[], x: number, z: number, length: number, ry = 0, layers = 4) => {
-    const cols = Math.floor(length / 0.68);
-    for (let layer = 0; layer < layers; layer++) {
-      const off = layer % 2 === 0 ? 0 : 0.34;
-      for (let i = 0; i < cols; i++) {
-        const lx = -length / 2 + off + 0.34 + i * 0.68;
-        if (Math.abs(lx) > length / 2 - 0.2) continue;
-        const d = new THREE.Object3D();
-        d.position.set(x + lx * Math.cos(ry), 0.15 + layer * 0.26, z - lx * Math.sin(ry));
-        d.rotation.set(0, ry + (Math.random() - 0.5) * 0.12, 0);
-        d.updateMatrix();
-        bags.push(d.matrix.clone());
-      }
-    }
-    addCol(x, 0.13 * layers, z, length, 0.26 * layers, 0.58, ry, 'sand');
-    addContact(x, z, length + 1.5, 2.2, 0.018, ry);
+  interface Item { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; rx: number; rz: number }
+  const batches = new Map<string, { mat: THREE.Material; items: Item[]; shadow: boolean }>();
+  const batch = (mat: THREE.Material, x: number, y: number, z: number, sx: number, sy: number, sz: number, ry = 0, shadow = true, rx = 0, rz = 0) => {
+    const k = mat.uuid + (shadow ? 's' : 'n');
+    if (!batches.has(k)) batches.set(k, { mat, items: [], shadow });
+    batches.get(k)!.items.push({ x, y, z, sx, sy, sz, ry, rx, rz });
   };
-
-  const flushBatches = () => {
+  const flush = () => {
     const unit = new THREE.BoxGeometry(1, 1, 1);
     const dummy = new THREE.Object3D();
-    C.batches.forEach(({ mat, items, shadow }) => {
-      if (!items.length) return;
+    batches.forEach(({ mat, items, shadow }) => {
       const inst = new THREE.InstancedMesh(unit, mat, items.length);
       items.forEach((it, i) => {
         dummy.position.set(it.x, it.y, it.z);
@@ -178,624 +285,529 @@ function makeCtxHelpers(C: BuilderContext) {
       inst.frustumCulled = false;
       scene.add(inst);
     });
-
-    const bagGeo = new THREE.SphereGeometry(0.5, 10, 7);
-    bagGeo.scale(0.72, 0.3, 0.44);
-    const csCan = document.createElement('canvas'); csCan.width = csCan.height = 128;
-    const csCtx = csCan.getContext('2d')!;
-    const gr = csCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
-    gr.addColorStop(0, 'rgba(0,0,0,0.55)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.25)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-    csCtx.fillStyle = gr; csCtx.fillRect(0, 0, 128, 128);
-    const csMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(csCan), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
-    const csGeo = new THREE.PlaneGeometry(1, 1); csGeo.rotateX(-Math.PI / 2);
-    const csInst = new THREE.InstancedMesh(csGeo, csMat, Math.max(1, C.contactShadows.length));
-    C.contactShadows.forEach((c, i) => {
-      dummy.position.set(c.x, c.y, c.z); dummy.rotation.set(0, c.ry, 0);
-      dummy.scale.set(c.sx, 1, c.sz); dummy.updateMatrix();
-      csInst.setMatrixAt(i, dummy.matrix);
-    });
-    scene.add(csInst);
-    void bagGeo; void csMat;
   };
 
-  const explosiveBarrel = (x: number, z: number, id: number, menuMat: THREE.Material = tex.barrelRed) => {
-    const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 1.05, 18), menuMat);
-    body.position.y = 0.525; body.castShadow = true; body.receiveShadow = true; g.add(body);
-    const ringGeo = new THREE.TorusGeometry(0.334, 0.014, 6, 20); ringGeo.rotateX(Math.PI / 2);
+  const barrelGeo = new THREE.CylinderGeometry(0.33, 0.33, 1.05, 18);
+  const ringGeo = new THREE.TorusGeometry(0.334, 0.014, 6, 20);
+  ringGeo.rotateX(Math.PI / 2);
+  const hazard = new THREE.MeshBasicMaterial({ color: 0xe8c33a });
+  const bandGeo = new THREE.CylinderGeometry(0.334, 0.334, 0.22, 18, 1, true);
+  const barrel = (x: number, z: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    scene.add(g);
+    const body = new THREE.Mesh(barrelGeo, tex.barrelRed);
+    body.position.y = 0.525; body.castShadow = true; body.receiveShadow = true;
+    g.add(body);
     for (const ry of [0.28, 0.78]) { const r = new THREE.Mesh(ringGeo, tex.darkMetal); r.position.y = ry; g.add(r); }
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.335, 0.335, 0.22, 18, 1, true), new THREE.MeshBasicMaterial({ color: 0xe8c33a }));
-    band.position.y = 0.53; g.add(band);
-    addContact(x, z, 1.5, 1.5, 0.022);
+    const band = new THREE.Mesh(bandGeo, hazard); band.position.y = 0.53; g.add(band);
     const col = addCol(x, 0.53, z, 0.68, 1.06, 0.68, 0, 'barrel');
-    C.barrels.push({ id, pos: new THREE.Vector3(x, 0, z), mesh: g, hp: 45, alive: true, collider: col });
+    barrels.push({ id: barrels.length, pos: new THREE.Vector3(x, 0, z), mesh: g, hp: 45, alive: true, collider: col });
   };
 
-  const fireDrum = (x: number, z: number, scale = 1) => {
-    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.95, 14), tex.metalBurnt);
-    drum.position.set(x, 0.48, z); drum.castShadow = true; scene.add(drum);
+  const drumGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.95, 14);
+  const drum = (x: number, z: number, fire = false, mat: THREE.Material = tex.metalBurnt) => {
+    const m = new THREE.Mesh(drumGeo, mat);
+    m.position.set(x, 0.48, z); m.castShadow = true; m.receiveShadow = true;
+    scene.add(m);
     addCol(x, 0.48, z, 0.7, 0.96, 0.7, 0, 'metal');
-    C.fires.push({ pos: new THREE.Vector3(x, 1.0, z), scale, phase: Math.random() * 10 });
+    if (fire) fires.push({ pos: new THREE.Vector3(x, 1.0, z), scale: 1.2, phase: Math.random() * 10 });
   };
 
-  const supplyCrate = (x: number, z: number) => { C.ammoCrates.push(new THREE.Vector3(x, 0, z)); };
-  const objZone = (x: number, z: number) => { C.objectives.push(new THREE.Vector3(x, 0, z)); };
-
-  return { addCol, bBox, solidBox, ground, jersey, sandbagWall, flushBatches, explosiveBarrel, fireDrum, supplyCrate, objZone, addContact };
-}
-
-// ---------------- MAP 1: EXPANDED AL-RASHID DISTRICT (~130m x 130m) ----------------
-function buildAlRashid(C: BuilderContext, H: ReturnType<typeof makeCtxHelpers>) {
-  const { scene, tex } = C;
-  H.ground(tex.asphalt, 900, 110);
-  const MAP = 62; // expanded playable radius!
-
-  // Roads & curbs
-  for (let z = -MAP; z <= MAP; z += 5.5) {
-    if (Math.abs(z) < 11) continue;
-    H.bBox(tex.roadLine, 0, 0.009, z, 0.22, 0.006, 2.8, 0, false);
-    H.bBox(tex.roadLine, -40, 0.009, z, 0.18, 0.006, 2.4, 0, false);
-    H.bBox(tex.roadLine, 40, 0.009, z, 0.18, 0.006, 2.4, 0, false);
-  }
-  for (let x = -MAP; x <= MAP; x += 5.5) {
-    if (Math.abs(x) < 11) continue;
-    H.bBox(tex.roadLine, x, 0.009, 0, 2.8, 0.006, 0.22, 0, false);
-  }
-  for (let i = -7; i <= 7; i += 1.6) {
-    H.bBox(tex.roadLine, i, 0.01, 12, 0.75, 0.006, 3.4, 0, false);
-    H.bBox(tex.roadLine, i, 0.01, -12, 0.75, 0.006, 3.4, 0, false);
-    H.bBox(tex.roadLine, 12, 0.01, i, 3.4, 0.006, 0.75, 0, false);
-    H.bBox(tex.roadLine, -12, 0.01, i, 3.4, 0.006, 0.75, 0, false);
-  }
-  for (const [cx, cz, w, d] of [[-12.4, -38, 0.6, 46], [-12.4, 38, 0.6, 46], [12.4, -38, 0.6, 46], [12.4, 38, 0.6, 46], [-38, -12.4, 46, 0.6], [-38, 12.4, 46, 0.6], [38, -12.4, 46, 0.6], [38, 12.4, 46, 0.6]] as [number, number, number, number][]) {
-    H.solidBox(cx, 0, cz, w, 0.14, d, tex.concreteDark, { sMat: 'concrete', shadow: false, mpt: 2 });
-  }
-
-  // Building generator with detailed windows, shutters, AC units, balconies, rooftop clutter
-  const darkInterior = new THREE.MeshStandardMaterial({ color: 0x181a1d, roughness: 0.95 });
-  const buildBlock = (bx: number, bz: number, w: number, h: number, d: number, wallMat: THREE.Material, seed: number) => {
-    H.solidBox(bx, 0, bz, w, h, d, wallMat, { mpt: 2.15, sMat: 'concrete' });
-    H.bBox(tex.trimConcrete, bx, h + 0.25, bz, w + 0.4, 0.5, d + 0.4, 0);
-    const floors = Math.floor(h / 3.4);
-    for (let f = 1; f < floors; f++) H.bBox(tex.trimConcrete, bx, f * 3.4 - 0.15, bz, w + 0.2, 0.18, d + 0.2, 0);
-    const rng = (n: number) => { const s = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453; return s - Math.floor(s); };
-    const sideWin = (len: number, side: number) => {
-      const cols = Math.max(2, Math.floor((len - 2.4) / 3.2));
-      const step = len / (cols + 0.2);
-      for (let f = 0; f < floors; f++) for (let c = 0; c < cols; c++) {
-        const wy = 1.85 + f * 3.4;
-        const off = -len / 2 + step * (c + 0.6);
-        const r = rng(f * 31 + c * 7 + side * 101 + seed);
-        let wx = bx, wz = bz, ry = 0;
-        if (side === 0) { wx += off; wz -= d / 2 + 0.03; }
-        if (side === 1) { wx += off; wz += d / 2 + 0.03; ry = Math.PI; }
-        if (side === 2) { wx -= w / 2 + 0.03; wz += off; ry = Math.PI / 2; }
-        if (side === 3) { wx += w / 2 + 0.03; wz += off; ry = -Math.PI / 2; }
-        const cos = Math.cos(ry), sin = Math.sin(ry);
-        const pl = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, mat: THREE.Material) => {
-          H.bBox(mat, wx + lx * cos + lz * sin, ly, wz - lx * sin + lz * cos, sx, sy, sz, ry);
-        };
-        pl(0, wy, -0.02, 1.45, 1.65, 0.06, darkInterior);
-        pl(0, wy, 0.04, 1.35, 1.55, 0.05, tex.glass);
-        pl(0, wy + 0.15, 0.075, 1.35, 0.05, 0.04, tex.darkMetal);
-        pl(0, wy - wh2(), 0.14, 1.7, 0.12, 0.32, tex.trimConcrete);
-        pl(0, wy + 0.9, 0.09, 1.65, 0.2, 0.22, tex.trimConcrete);
-        pl(-0.76, wy, 0.07, 0.14, 1.55, 0.16, tex.trimConcrete);
-        pl(0.76, wy, 0.07, 0.14, 1.55, 0.16, tex.trimConcrete);
-        if (r > 0.42) { pl(-0.68, wy, 0.11, 0.68, 1.55, 0.04, tex.wood); pl(0.68, wy, 0.11, 0.68, 1.55, 0.04, tex.wood); }
-        if (r > 0.7) pl(0.25, wy - 0.92, 0.32, 0.78, 0.52, 0.56, tex.waterTank);
-        if (f >= 1 && r > 0.86) { pl(0, wy - 0.85, 0.65, 2.4, 0.16, 1.3, tex.trimConcrete); pl(0, wy - 0.3, 1.24, 2.4, 0.95, 0.06, tex.darkMetal); }
+  const hollow = (cx: number, cz: number, w: number, d: number, h: number, wall: THREE.Material, roof: THREE.Material, doors: string[], o: { doorW?: number; mpt?: number } = {}) => {
+    const t = 0.45, dw = o.doorW ?? 4.2, dh = 3.4, mpt = o.mpt ?? 3;
+    const seg = (x: number, z: number, len: number, alongX: boolean, door: boolean) => {
+      if (!door) { if (alongX) solid(x, 0, z, len, h, t, wall, { mpt }); else solid(x, 0, z, t, h, len, wall, { mpt }); return; }
+      const sl = (len - dw) / 2, off = (len + dw) / 4;
+      if (alongX) {
+        solid(x - off, 0, z, sl, h, t, wall, { mpt }); solid(x + off, 0, z, sl, h, t, wall, { mpt }); solid(x, dh, z, dw, h - dh, t, wall, { mpt });
+      } else {
+        solid(x, 0, z - off, t, h, sl, wall, { mpt }); solid(x, 0, z + off, t, h, sl, wall, { mpt }); solid(x, dh, z, t, h - dh, dw, wall, { mpt });
       }
     };
-    function wh2() { return 0.88; }
-    sideWin(w, 0); sideWin(w, 1); sideWin(d, 2); sideWin(d, 3);
-    H.bBox(tex.waterTank, bx - w * 0.22, h + 1.1, bz + d * 0.18, 2.2, 1.8, 2.2, 0);
-    H.bBox(tex.darkMetal, bx + w * 0.1, h + 2.6, bz, 0.08, 5.2, 0.08, 0);
-    H.addContact(bx, bz, w + 5, d + 5, 0.012);
+    seg(cx, cz - d / 2 + t / 2, w, true, doors.includes('n'));
+    seg(cx, cz + d / 2 - t / 2, w, true, doors.includes('s'));
+    seg(cx - w / 2 + t / 2, cz, d, false, doors.includes('w'));
+    seg(cx + w / 2 - t / 2, cz, d, false, doors.includes('e'));
+    solid(cx, h, cz, w + 0.6, 0.45, d + 0.6, roof, { mpt: 3 });
   };
 
-  // 4 quadrant city blocks + outer perimeter city blocks (bigger than before!)
-  const blocks: [number, number, number, number, number, THREE.Material][] = [
-    [-29, -29, 22, 13.6, 22, tex.sandPlaster], [29, -29, 22, 17, 22, tex.brick],
-    [-29, 30, 22, 10.2, 22, tex.concrete], [29, 30, 22, 13.6, 22, tex.sandPlaster],
-    [-52, -26, 12, 16, 24, tex.brick], [52, -26, 12, 19, 24, tex.concrete],
-    [-52, 26, 12, 14, 24, tex.sandPlaster], [52, 26, 12, 17, 24, tex.brick],
-    [-26, -52, 22, 15, 12, tex.concrete], [26, -52, 22, 18, 12, tex.sandPlaster],
-    [-26, 52, 22, 14, 12, tex.brick], [26, 52, 22, 16, 12, tex.concrete],
-  ];
-  blocks.forEach(([x, z, w, h, d, m], i) => buildBlock(x, z, w, h, d, m, i + 1));
+  return { colliders, barrels, fires, smoke, addCol, solid, roundCol, batch, flush, barrel, drum, hollow };
+}
 
-  // New district: Northern industrial market courtyard buildings
-  buildBlock(-29, -52, 18, 11, 10, tex.sandPlaster, 21);
-  buildBlock(29, 52, 18, 12, 10, tex.concrete, 22);
+type Kit = ReturnType<typeof createKit>;
 
-  // Perimeter blast walls & invisible hard boundary
-  for (const [x, z, w, d] of [[0, -MAP - 1, 28, 1.4], [0, MAP + 1, 28, 1.4], [-MAP - 1, 0, 1.4, 28], [MAP + 1, 0, 1.4, 28]] as [number, number, number, number][]) {
-    H.solidBox(x, 0, z, w, 4.4, d, tex.concrete, { mpt: 3 });
+// ------------------------------------------------------------------ main builder
+interface Built {
+  playerStart: THREE.Vector3;
+  zones: MapZone[];
+  ammo: [number, number][];
+  menuCam: WorldData['menuCam'];
+}
+
+function buildProcedural(scene: THREE.Scene, tex: TextureSet, mapId: MapId, shadowSize: number, isMobile: boolean): WorldData {
+  const frost = mapId === 'frost';
+  const B = frost ? 95 : 85;
+  const rnd = mulberry(frost ? 77 : 33);
+  const kit = createKit(scene, tex);
+
+  // ---------- atmosphere
+  const sunDir = (frost ? new THREE.Vector3(-0.4, 0.3, -0.8) : new THREE.Vector3(0.3, 0.17, -1)).normalize();
+  const sky = frost
+    ? makeSky({ horizon: [0.34, 0.5, 0.78], mid: [0.14, 0.24, 0.5], zenith: [0.025, 0.055, 0.17], sunCol: [0.5, 0.65, 1.0], cloudDark: [0.05, 0.08, 0.18], cloudLit: [0.2, 0.32, 0.55], sunDir, cover: 0.38, aurora: 1.05, stars: 1.2 })
+    : makeSky({ horizon: [0.78, 0.62, 0.5], mid: [0.5, 0.56, 0.62], zenith: [0.2, 0.29, 0.4], sunCol: [1.0, 0.62, 0.34], cloudDark: [0.3, 0.33, 0.38], cloudLit: [0.85, 0.66, 0.5], sunDir, cover: 0.62, aurora: 0, stars: 0 });
+  scene.add(sky.mesh);
+  scene.background = new THREE.Color(frost ? 0x2a3f6c : 0x8f9ba3);
+  scene.fog = new THREE.FogExp2(frost ? 0x2c4170 : 0x8b98a1, frost ? 0.0072 : 0.0058);
+
+  scene.add(new THREE.HemisphereLight(frost ? 0x7596d8 : 0x9db4c8, frost ? 0x2a3556 : 0x4e5560, frost ? 0.85 : 0.7));
+  const sun = new THREE.DirectionalLight(frost ? 0x86a8ff : 0xffc08a, frost ? 1.7 : 3.0);
+  sun.position.copy(sunDir).multiplyScalar(110);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  Object.assign(sun.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, near: 10, far: 300 });
+  sun.shadow.bias = -0.00035;
+  sun.shadow.normalBias = 0.04;
+  scene.add(sun, sun.target);
+  const fill = new THREE.DirectionalLight(frost ? 0x4466aa : 0x7f9bb8, 0.3);
+  fill.position.set(40, 35, 50);
+  scene.add(fill);
+
+  // ---------- ground & water
+  const gMat = frost ? snowMaterial(tex) : (() => {
+    const m = tex.concrete.clone();
+    m.color.setHex(0x6e7d8a);
+    m.roughness = 0.82;
+    return m;
+  })();
+  const gg = new THREE.PlaneGeometry(B * 5, B * 5);
+  const guv = gg.attributes.uv as THREE.BufferAttribute;
+  const rep = frost ? 90 : 70;
+  for (let i = 0; i < guv.count; i++) guv.setXY(i, guv.getX(i) * rep, guv.getY(i) * rep);
+  const ground = new THREE.Mesh(gg, gMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  if (!frost) {
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(900, 330), new THREE.MeshStandardMaterial({ color: 0x1c3944, roughness: 0.1, metalness: 0.85, envMap: tex.envMap, envMapIntensity: 1.1 }));
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(0, -1.1, -B - 165);
+    scene.add(water);
+    ground.position.y = 0;
   }
-  H.addCol(0, 20, -MAP - 3.5, 140, 40, 2, 0, 'concrete', true, false, true);
-  H.addCol(0, 20, MAP + 3.5, 140, 40, 2, 0, 'concrete', true, false, true);
-  H.addCol(-MAP - 3.5, 20, 0, 2, 40, 140, 0, 'concrete', true, false, true);
-  H.addCol(MAP + 3.5, 20, 0, 2, 40, 140, 0, 'concrete', true, false, true);
 
-  // Overwatch building with accessible roof terrace & ramp (2 copies)
-  const overwatch = (bxc: number, bzc: number) => {
-    const W = 8, D = 10, HH = 3.6, slabT = 0.25;
-    H.solidBox(bxc, 0, bzc, W, 0.2, D, tex.concreteDark, { mpt: 2.5 });
-    for (const side of [-1, 1]) {
-      const wz = bzc + side * (D / 2 - 0.2);
-      H.solidBox(bxc - 2.6, 0.2, wz, 2.8, HH - 0.2, 0.4, tex.sandPlaster, { mpt: 3 });
-      H.solidBox(bxc + 2.6, 0.2, wz, 2.8, HH - 0.2, 0.4, tex.sandPlaster, { mpt: 3 });
-      H.solidBox(bxc, 2.5, wz, 2.4, HH - 2.5, 0.4, tex.sandPlaster, { mpt: 3 });
+  const built: Built = frost ? buildFrost(kit, scene, tex, B, rnd) : buildHarbor(kit, scene, tex, B, rnd);
+  kit.flush();
+
+  // invisible world boundary
+  kit.addCol(0, 20, -(B + 1.5), B * 2 + 8, 40, 3, 0, 'concrete', true, false, true);
+  kit.addCol(0, 20, B + 1.5, B * 2 + 8, 40, 3, 0, 'concrete', true, false, true);
+  kit.addCol(-(B + 1.5), 20, 0, 3, 40, B * 2 + 8, 0, 'concrete', true, false, true);
+  kit.addCol(B + 1.5, 20, 0, 3, 40, B * 2 + 8, 0, 'concrete', true, false, true);
+
+  // ---------- spawn points & supply crates
+  const stub = { colliders: kit.colliders, bounds: B } as unknown as WorldData;
+  const spawns: THREE.Vector3[] = [];
+  for (let t = 0; t < 6000 && spawns.length < 34; t++) {
+    const x = (rnd() * 2 - 1) * (B - 6), z = (rnd() * 2 - 1) * (B - 6);
+    if (Math.hypot(x - built.playerStart.x, z - built.playerStart.z) < 30) continue;
+    if (isCircleBlocked(stub, x, z, 0, 1.4)) continue;
+    if (spawns.some((p) => Math.hypot(p.x - x, p.z - z) < 11)) continue;
+    spawns.push(new THREE.Vector3(x, 0, z));
+  }
+  const ammo: THREE.Vector3[] = [];
+  for (const [ax, az] of built.ammo) {
+    let x = ax, z = az;
+    for (let k = 0; k < 40 && isCircleBlocked(stub, x, z, 0, 1.2); k++) { x = ax + (rnd() - 0.5) * 2 * (2 + k * 0.4); z = az + (rnd() - 0.5) * 2 * (2 + k * 0.4); }
+    ammo.push(new THREE.Vector3(x, 0, z));
+  }
+
+  // ---------- fire / lamp lights
+  const pool: THREE.PointLight[] = [];
+  for (let i = 0; i < 4; i++) { const pl = new THREE.PointLight(0xff7a22, 0, 24, 1.6); scene.add(pl); pool.push(pl); }
+  const fires = kit.fires;
+  const update = (time: number, playerPos: THREE.Vector3) => {
+    sky.mat.uniforms.uTime.value = time;
+    const sx = Math.round(playerPos.x / 2) * 2, sz = Math.round(playerPos.z / 2) * 2;
+    sun.target.position.set(sx, 0, sz);
+    sun.position.set(sx + sunDir.x * 110, sunDir.y * 110, sz + sunDir.z * 110);
+    sun.target.updateMatrixWorld();
+    const by = fires.map((f) => ({ f, d: (f.pos.x - playerPos.x) ** 2 + (f.pos.z - playerPos.z) ** 2 })).sort((a, b) => a.d - b.d);
+    for (let i = 0; i < pool.length; i++) {
+      const pl = pool[i];
+      if (by[i] && by[i].d < 4900) {
+        const f = by[i].f;
+        pl.position.set(f.pos.x, f.pos.y + (f.lampOnly ? -0.4 : 0.6), f.pos.z);
+        pl.color.setHex(f.color ?? 0xff7a22);
+        if (f.lampOnly) pl.intensity = (isMobile ? 16 : 22) * f.scale;
+        else pl.intensity = (isMobile ? 10 : 14) * (0.78 + Math.sin(time * 13 + f.phase) * 0.14 + Math.sin(time * 29 + f.phase * 3) * 0.1) * f.scale;
+      } else pl.intensity = 0;
     }
-    const wxE = bxc + W / 2 - 0.2;
-    H.solidBox(wxE, 0.2, bzc - 3.6, 0.4, HH - 0.2, 2.8, tex.sandPlaster, { mpt: 3 });
-    H.solidBox(wxE, 0.2, bzc + 3.6, 0.4, HH - 0.2, 2.8, tex.sandPlaster, { mpt: 3 });
-    H.solidBox(wxE, 0.2, bzc, 0.4, 0.95, 4.6, tex.concrete, { mpt: 2 });
-    H.solidBox(wxE, 2.7, bzc, 0.4, HH - 2.7 + 0.2, 4.6, tex.concrete, { mpt: 2 });
-    H.solidBox(bxc - W / 2 + 0.2, 0.2, bzc, 0.4, HH - 0.2, D, tex.sandPlaster, { mpt: 3 });
-    H.solidBox(bxc, HH, bzc, W + 0.5, slabT, D + 0.5, tex.concreteDark, { sMat: 'concrete', mpt: 3 });
-    const roofY = HH + slabT;
-    for (const side of [-1, 1]) H.solidBox(bxc, roofY, bzc + side * (D / 2 + 0.05), W + 0.5, 0.95, 0.32, tex.concrete, { mpt: 2 });
-    H.solidBox(bxc + W / 2 + 0.05, roofY, bzc, 0.32, 0.95, D, tex.concrete, { mpt: 2 });
-    H.solidBox(bxc - W / 2 - 0.05, roofY, bzc - 2.4, 0.32, 0.95, 5.2, tex.concrete, { mpt: 2 });
-
-    const rx0 = bxc - W / 2 - 2.3, rx1 = bxc - W / 2 - 0.35;
-    const zLow = bzc + D / 2 + 6.5, zHigh = bzc + D / 2 - 0.5;
-    const rampLen = Math.abs(zLow - zHigh), rise = roofY, rW = rx1 - rx0;
-    const pos = new Float32Array([
-      rx0, 0, zLow, rx1, 0, zLow, rx1, rise, zHigh,
-      rx0, 0, zLow, rx1, rise, zHigh, rx0, rise, zHigh,
-      rx0, 0, zLow, rx0, rise, zHigh, rx0, 0, zHigh,
-      rx1, 0, zLow, rx1, 0, zHigh, rx1, rise, zHigh,
-      rx0, rise, zHigh, rx1, rise, zHigh, rx1, 0, zHigh,
-      rx0, rise, zHigh, rx1, 0, zHigh, rx0, 0, zHigh,
-    ]);
-    const wg = new THREE.BufferGeometry();
-    wg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const uv = new Float32Array((pos.length / 3) * 2);
-    for (let i = 0; i < pos.length / 3; i++) { uv[i * 2] = pos[i * 3] * 0.35; uv[i * 2 + 1] = (pos[i * 3 + 2] + pos[i * 3 + 1]) * 0.35; }
-    wg.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); wg.computeVertexNormals();
-    const wedge = new THREE.Mesh(wg, tex.concreteDark); wedge.castShadow = true; wedge.receiveShadow = true; scene.add(wedge);
-    const ramp: Ramp & { invert?: boolean } = { minX: rx0, maxX: rx1, minZ: Math.min(zLow, zHigh), maxZ: Math.max(zLow, zHigh), h0: 0, h1: roofY, axis: 'z', invert: zLow > zHigh };
-    C.ramps.push(ramp);
-    for (let s = 1; s < 18; s++) { const t = s / 18; H.bBox(tex.concreteDark, (rx0 + rx1) / 2, rise * t + 0.015, zLow + (zHigh - zLow) * t, rW - 0.04, 0.04, rampLen / 18 + 0.04, 0, false); }
-    H.solidBox(bxc - 5.05, HH, bzc + 4.2, 2.75, slabT, 2.05, tex.concreteDark, { sMat: 'concrete', mpt: 2 });
-    H.solidBox(bxc - 2.2, roofY, bzc - 3.2, 1.0, 0.6, 0.6, tex.crateOlive, { mpt: 1, sMat: 'metal' });
   };
-  overwatch(7.2, -28); overwatch(-7.2, 27);
 
-  // Cover: jersey barriers, sandbag walls, HESCOs, crates
-  for (const [x, z, ry, len] of [[-5.5, 6, 0.15, 3.2], [5.5, -6, 0.15, 3.2], [-5.5, -7.5, -0.1, 3.2], [5.5, 7.5, -0.1, 3.2], [-16, 4.5, 1.37, 3.2], [16, -4.5, 1.37, 3.2], [-17, -6.5, 1.72, 3.2], [17, 6.5, 1.72, 3.2], [-5, -44, 0, 3.2], [5, 44, 0, 3.2], [-44, -4, 1.57, 3.2], [44, 4, 1.57, 3.2], [-22, 22, 0.4, 3.2], [22, -22, 0.4, 3.2]] as [number, number, number, number][]) H.jersey(x, z, ry, len);
+  return {
+    colliders: kit.colliders, ramps: [], barrels: kit.barrels, fires, smokeColumns: kit.smoke, spawnPoints: spawns, ammoCrates: ammo,
+    playerStart: built.playerStart, sunLight: sun, skyMat: sky.mat, update, bounds: B, zones: built.zones, menuCam: built.menuCam,
+    weather: frost ? 'snow' : 'none', exposure: frost ? 1.18 : 1.0, mapId,
+  };
+}
 
-  const bags: THREE.Matrix4[] = [];
-  for (const [x, z, len, ry] of [[0, 17, 5.2, 0], [-9, -15.5, 4.5, 0.3], [10, 15.5, 4.5, -0.3], [-28, 4, 4.2, 1.57], [28, -4, 4.2, 1.57], [-36, -20, 4.2, 0.2], [36, 22, 4.2, -0.2], [-20, 40, 4.6, 0], [20, -40, 4.6, 0], [-34, 16, 3.8, 1.57], [34, -16, 3.8, 1.57], [-41, 0, 5, 1.57], [41, 0, 5, 1.57], [0, -40, 5, 0]] as [number, number, number, number][]) H.sandbagWall(bags, x, z, len, ry);
-  const bagGeo = new THREE.SphereGeometry(0.5, 10, 7); bagGeo.scale(0.72, 0.3, 0.44);
-  const bagInst = new THREE.InstancedMesh(bagGeo, tex.sandbag, bags.length);
-  bags.forEach((m, i) => bagInst.setMatrixAt(i, m));
-  bagInst.castShadow = true; bagInst.receiveShadow = true; scene.add(bagInst);
-
-  for (const [x, z, ry, v] of [[-9.5, 4, 0.4, 0], [9.5, -3.8, -0.35, 1], [-20, -11.5, 0.8, 0], [21, 11, -0.6, 1], [-13.5, 21, 0.1, 1], [13.8, -21.5, -0.15, 0], [-36, 34, 0.5, 0], [36, -34, -0.4, 1], [-3, -36, 0.2, 1], [3.5, 35, -0.25, 0], [-42, 16, 0.7, 0], [42, -16, -0.5, 1]] as [number, number, number, number][]) {
-    if (v === 0) { H.solidBox(x, 0, z, 1.35, 1.15, 1.15, tex.wood, { yaw: ry, sMat: 'wood', mpt: 1.3 }); H.solidBox(x + 1.2, 0, z, 1.2, 1.0, 1.1, tex.crateOlive, { yaw: ry, sMat: 'metal', mpt: 1.2 }); }
-    else { H.solidBox(x, 0, z, 2.2, 0.95, 1.05, tex.crateOlive, { yaw: ry, sMat: 'metal', mpt: 1.5 }); H.solidBox(x + 0.2, 0.95, z - 0.1, 1.1, 0.85, 0.95, tex.wood, { yaw: ry + 0.25, sMat: 'wood', mpt: 1.1 }); }
-    H.addContact(x, z, 3.8, 3.2, 0.017, ry);
-  }
-
-  // Vehicles — sculpted sedans, taxis, burnt wrecks, technicals & Humvees
-  const sedans: [number, number, number, SedanVariant][] = [[-3.2, 23, 0.22, 'silver'], [4.8, -15, -0.35, 'taxi'], [23, -6.5, 1.85, 'burnt'], [-38, 10, -1.1, 'maroon'], [13.5, -39, 2.6, 'rusted'], [-4.5, -27.5, -2.55, 'slate'], [-27, 42, 0.9, 'taxi'], [36, 31, -1.2, 'silver'], [44, -30, 2.1, 'burnt'], [-45, -34, 0.4, 'rusted']];
-  sedans.forEach(([x, z, ry, v]) => { buildDetailedSedan(scene, tex, x, z, ry, v); H.addCol(x, 0.78, z, 1.92, 1.56, 4.55, ry, 'metal'); H.addContact(x, z, 3.8, 6.2, 0.02, ry); });
-  ([[-21, 3.5, 1.32, 'white'], [39, -12, 1.45, 'tan'], [-18, -38, 0.5, 'white'], [18, 38, -2.4, 'tan']] as [number, number, number, 'white' | 'tan'][]).forEach(([x, z, ry, v]) => { buildPickupTechnical(scene, tex, x, z, ry, v); H.addCol(x, 0.88, z, 1.98, 1.76, 4.78, ry, 'metal'); H.addContact(x, z, 4, 6.6, 0.02, ry); });
-  [[6.5, 19.5, -0.28], [-26, -4.5, 1.35], [28, 4.2, -1.45], [-42, 28, 0.7], [42, -28, -1.9]].forEach(([x, z, ry]) => { buildDetailedHumvee(scene, tex, x, z, ry); H.addCol(x, 1.18, z, 2.38, 2.36, 5.25, ry, 'metal'); H.addContact(x, z, 4.6, 7.2, 0.021, ry); });
-
-  // Utility poles + cables + palm groves + signs
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x4d3e2e, roughness: 0.95 });
-  const polePos: [number, number][] = [[-13.2, -50], [-13.2, -26], [-13.2, -2], [-13.2, 22], [-13.2, 46], [13.2, -50], [13.2, -26], [13.2, -2], [13.2, 22], [13.2, 46]];
-  const wirePts: THREE.Vector3[] = [];
-  for (const [px, pz] of polePos) {
-    const pm = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 8.6, 10), poleMat);
-    pm.position.set(px, 4.3, pz); pm.castShadow = true; scene.add(pm);
-    H.bBox(poleMat, px, 8.1, pz, 1.7, 0.12, 0.12, 0);
-    H.addCol(px, 4.3, pz, 0.3, 8.6, 0.3, 0, 'wood', true, false, true);
-  }
-  for (let i = 0; i < polePos.length - 1; i += 2) {
-    for (let s = 0; s < 16; s++) {
-      const t0 = s / 16, t1 = (s + 1) / 16, a = polePos[i], b = polePos[i + 2];
-      if (!b) continue;
-      for (const off of [-0.65, 0.65]) {
-        wirePts.push(new THREE.Vector3(a[0] + off + (b[0] - a[0]) * t0, 8.1 - Math.sin(t0 * Math.PI) * 0.8, a[1] + (b[1] - a[1]) * t0), new THREE.Vector3(a[0] + off + (b[0] - a[0]) * t1, 8.1 - Math.sin(t1 * Math.PI) * 0.8, a[1] + (b[1] - a[1]) * t1));
-      }
+// ------------------------------------------------------------------ shared prop helpers
+function placeVehicles(kit: Kit, scene: THREE.Scene, tex: TextureSet, list: { t: 'sedan' | 'pickup' | 'humvee'; x: number; z: number; ry: number; v?: string }[]) {
+  for (const it of list) {
+    if (it.t === 'sedan') {
+      buildDetailedSedan(scene, tex, it.x, it.z, it.ry, (it.v || 'silver') as Parameters<typeof buildDetailedSedan>[5]);
+      kit.addCol(it.x, 0.78, it.z, 1.92, 1.56, 4.55, it.ry, 'metal');
+    } else if (it.t === 'pickup') {
+      buildPickupTechnical(scene, tex, it.x, it.z, it.ry, (it.v || 'white') as 'white' | 'tan');
+      kit.addCol(it.x, 0.88, it.z, 1.98, 1.76, 4.78, it.ry, 'metal');
+    } else {
+      buildDetailedHumvee(scene, tex, it.x, it.z, it.ry);
+      kit.addCol(it.x, 1.18, it.z, 2.38, 2.36, 5.25, it.ry, 'metal');
     }
   }
-  scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(wirePts), new THREE.LineBasicMaterial({ color: 0x1e1a17 })));
+}
 
-  // 3D Leaflet Palm Trees (instanced crown into single geometry)
-  const palmPositions: [number, number, number][] = [[-14.5, -6, 7.2], [14.5, 6, 8], [-14.5, 34, 7.8], [14.5, -34, 7.4], [-38, -32, 8.5], [38, 32, 8.2], [-36, 40, 7], [37, -41, 8.8], [-14.8, 25, 6.6], [14.8, -25, 7.1], [-44, -12, 8.1], [44, 12, 7.9], [-46, 44, 8.4], [46, -44, 7.6]];
-  const crownV: number[] = [], crownN: number[] = [];
-  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, col: THREE.Color) => {
-    const n = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
-    for (const p of [a, b, c]) { crownV.push(p.x, p.y, p.z); crownN.push(col.r * n.x, col.g * n.y, col.b * n.z); }
+function jersey(kit: Kit, tex: TextureSet, x: number, z: number, ry: number, len = 3.2) {
+  kit.solid(x, 0, z, 0.74, 0.88, len, tex.concrete, { yaw: ry, mpt: 2 });
+  kit.batch(tex.roadLine, x, 0.74, z, 0.28, 0.12, len * 0.94, ry, false);
+}
+
+function crates(kit: Kit, tex: TextureSet, x: number, z: number, ry: number, big = false) {
+  kit.solid(x, 0, z, big ? 2.2 : 1.35, big ? 0.95 : 1.15, big ? 1.05 : 1.15, big ? tex.crateOlive : tex.wood, { yaw: ry, s: big ? 'metal' : 'wood', mpt: 1.3 });
+  kit.solid(x + 0.25, big ? 0.95 : 1.15, z - 0.1, 1.1, 0.85, 0.95, tex.wood, { yaw: ry + 0.25, s: 'wood', mpt: 1.1 });
+}
+
+// ------------------------------------------------------------------ PORT KHARZAN
+function buildHarbor(kit: Kit, scene: THREE.Scene, tex: TextureSet, B: number, rnd: () => number): Built {
+  const addG = (o: THREE.Object3D) => { scene.add(o); return o; };
+
+  // ---- instanced shipping containers
+  const palette = ['#b23a2e', '#2f5d8c', '#2e7d4f', '#c7882b', '#7d8790', '#d3c6a0', '#6b2f2f', '#3d6e74'];
+  const mats = palette.map((c) => containerMaterials(c, tex));
+  const placements: { x: number; y: number; z: number; ry: number }[][] = palette.map(() => []);
+  const CL = 12.2, CH = 2.6, CW = 2.44;
+  const stack = (x: number, z: number, ry: number, n: number) => {
+    const quarter = Math.abs(Math.sin(ry)) > 0.5;
+    kit.addCol(x, (n * CH) / 2, z, quarter ? CW : CL, n * CH, quarter ? CL : CW, 0, 'metal');
+    const ci = Math.floor(rnd() * palette.length);
+    for (let l = 0; l < n; l++) {
+      const idx = rnd() < 0.7 ? ci : Math.floor(rnd() * palette.length);
+      placements[idx].push({ x: x + (rnd() - 0.5) * 0.14, y: l * CH + CH / 2, z: z + (rnd() - 0.5) * 0.1, ry: ry + (rnd() - 0.5) * 0.012 });
+    }
   };
-  for (const [px, pz, ph] of palmPositions) {
-    const lx = (Math.random() - 0.5) * 0.7, lz = (Math.random() - 0.5) * 0.7;
-    const segs = Math.floor(ph / 0.9);
-    for (let s = 0; s < segs; s++) { const t = s / segs; H.bBox(tex.palmBark, px + lx * t * t * 2.2, s * 0.9 + 0.45, pz + lz * t * t * 2.2, 0.44 - t * 0.15, 1.0, 0.44 - t * 0.15, s * 0.5, true, lz * 0.06, -lx * 0.06); }
-    const top = new THREE.Vector3(px + lx * 2.2, segs * 0.9 + 0.15, pz + lz * 2.2);
-    for (let f = 0; f < 14; f++) {
-      const yaw = (f / 14) * Math.PI * 2 + Math.random() * 0.2, tier = f % 3;
-      const elev = tier === 0 ? 0.85 : tier === 1 ? 0.42 : 0.05;
-      const L = (tier === 0 ? 2.7 : tier === 1 ? 3.4 : 3.8) * (0.9 + Math.random() * 0.2);
-      const dh = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), sv = new THREE.Vector3(-dh.z, 0, dh.x);
-      const spine = (t: number) => new THREE.Vector3(top.x + dh.x * Math.cos(elev * 0.7) * L * t, top.y + Math.sin(elev) * L * t - t * t * (tier === 0 ? 1.3 : 2.2), top.z + dh.z * Math.cos(elev * 0.7) * L * t);
-      for (let l = 1; l <= 20; l++) {
-        const t = l / 22, base = spine(t), fwd = spine(Math.min(1, t + 0.03)).sub(spine(Math.max(0, t - 0.03))).normalize();
-        const maxLen = Math.sin(Math.pow(t, 0.75) * Math.PI) * 0.95 + 0.12;
-        for (const side of [-1, 1]) {
-          const lLen = maxLen * (0.85 + Math.random() * 0.3);
-          const lDir = sv.clone().multiplyScalar(side * 0.88).addScaledVector(fwd, 0.42).normalize();
-          const tip = base.clone().addScaledVector(lDir, lLen); tip.y -= lLen * 0.52;
-          const mid = base.clone().lerp(tip, 0.38), up = new THREE.Vector3(0, lLen * 0.085, 0);
-          const g = 0.75 + Math.random() * 0.4; const col = new THREE.Color(0.27 * g, 0.38 * g, 0.14 * g);
-          pushTri(base, mid.clone().add(up), tip, col);
-          pushTri(base, tip, mid.clone().sub(up), col);
+
+  const colsX = [-51, -17, 17, 51];
+  const rowsZ = [-56, -42.5, -29, -15.5, -2];
+  for (const cx of colsX) {
+    for (const rz of rowsZ) {
+      for (const sx of [-6.3, 6.3]) {
+        for (const sz of [-1.35, 1.35]) {
+          if (rnd() < 0.16) continue;
+          const n = rnd() < 0.18 ? 1 : rnd() < 0.55 ? 2 : 3;
+          stack(cx + sx, rz + sz, 0, n);
         }
       }
     }
-    H.addCol(px, ph / 2, pz, 0.42, ph, 0.42, 0, 'wood', true, false, true);
   }
-  const cg = new THREE.BufferGeometry();
-  cg.setAttribute('position', new THREE.Float32BufferAttribute(crownV, 3));
-  cg.setAttribute('normal', new THREE.Float32BufferAttribute(crownN, 3));
-  const crowns = new THREE.Mesh(cg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide }));
-  crowns.castShadow = true; scene.add(crowns);
+  // perimeter container walls (3-4 high) on east, west and south sides
+  for (let z = -76; z <= 80; z += 12.4) { stack(-B + 2, z, Math.PI / 2, 3 + (rnd() < 0.4 ? 1 : 0)); stack(B - 2, z, Math.PI / 2, 3 + (rnd() < 0.4 ? 1 : 0)); }
+  for (let x = -B + 14; x <= B - 14; x += 12.4) { if (Math.abs(x) < 9) continue; stack(x, B - 2, 0, 3 + (rnd() < 0.4 ? 1 : 0)); }
+  // scattered loose stacks on the main apron for cover
+  for (const [x, z, ry, n] of [[-30, 30, 0.2, 1], [30, 22, -0.3, 2], [-10, 18, 1.57, 1], [12, 42, 1.4, 1], [38, 60, 0.1, 2], [-36, 66, -0.2, 1]] as [number, number, number, number][]) stack(x, z, ry, n);
 
-  // Mosque Skyline & distant mountains
-  const skylineMat = new THREE.MeshStandardMaterial({ color: 0x8f7a64, roughness: 0.95 });
-  const domeMat = new THREE.MeshStandardMaterial({ color: 0x4e8b85, roughness: 0.45, metalness: 0.35 });
-  {
-    const g = new THREE.Group(); g.position.set(-12, 0, -145); scene.add(g);
-    const hall = new THREE.Mesh(new THREE.BoxGeometry(52, 28, 40), skylineMat); hall.position.y = 14; g.add(hall);
-    const drum = new THREE.Mesh(new THREE.CylinderGeometry(16, 17, 8, 32), skylineMat); drum.position.y = 32; g.add(drum);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(16, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.52), domeMat); dome.position.y = 35; dome.scale.y = 1.18; g.add(dome);
-    for (const mx of [-32, 32]) {
-      const sh = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 3.1, 70, 16), skylineMat); sh.position.set(mx, 35, 4); g.add(sh);
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(3, 11, 16), domeMat); cap.position.set(mx, 76, 4); g.add(cap);
-    }
-  }
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x6d5e50, roughness: 1 });
-  for (let i = 0; i < 70; i++) {
-    const a = (i / 70) * Math.PI * 2, d = 120 + Math.random() * 110;
-    const bx = Math.cos(a) * d, bz = Math.sin(a) * d;
-    if (bz < -120 && Math.abs(bx + 12) < 55) continue;
-    const bw = 16 + Math.random() * 20, bh = 18 + Math.random() * 48, bd = 16 + Math.random() * 20;
-    const bm = new THREE.Mesh(boxGeo(bw, bh, bd, 8), darkMat); bm.position.set(bx, bh / 2 - 2, bz); bm.rotation.y = a; scene.add(bm);
-    if (i % 3 === 0) C.smokeColumns.push(new THREE.Vector3(bx, bh, bz));
-  }
-
-  // Explosive barrels & fires
-  const barrelSpots: [number, number][] = [[-2.4, 5.6], [7.8, -13.2], [-17.5, 2.2], [18.5, -7.8], [-4.2, -18.5], [4.5, 28.5], [-12.5, -11.8], [12.8, 11.5], [-33, -4], [33, 5], [-23, -36], [23, 36], [-29, 19], [28, -20], [-42, 10], [42, -10], [-8, -44], [8, 44], [-45, -26], [45, 26]];
-  barrelSpots.forEach(([x, z], i) => H.explosiveBarrel(x, z, i));
-  for (const [x, z] of [[-8.2, -4.2], [8.6, 4.4], [-24, 9], [25, -10], [-41, -8], [41, 8], [-20, -44], [20, 44]] as [number, number][]) H.fireDrum(x, z, 1.1);
-  C.smokeColumns.push(new THREE.Vector3(-72, 12, -90), new THREE.Vector3(68, 8, -98));
-
-  // Signs
-  const sign = (txt: string, sub: string, bg: string, fg: string, x: number, y: number, z: number, ry: number, w = 3.2, h = 1.6) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: makeSignTexture(txt, sub, bg, fg), roughness: 0.7 }));
-    m.position.set(x, y, z); m.rotation.y = ry; scene.add(m);
-  };
-  sign('AL-RASHID ST.', 'SECTOR 07', '#1d4b38', '#ece8d8', -12.35, 2.6, -11.8, 0);
-  sign('RESTRICTED', 'MILITARY ZONE', '#d8b23a', '#1d1a14', 0, 2.2, -MAP - 0.25, 0);
-  sign('HOTEL AL-NOUR', 'VACANCY', '#7a2b22', '#f2dfb8', -17.9, 5.2, 30, 1.57);
-
-  // Supply crates & Objectives (A/B/C) & Enemy spawns
-  for (const [x, z] of [[-8.8, 24.5], [6.2, -24.5], [-28, 0], [28, 0], [0, -20], [0, 20], [-40, 32], [40, -32]] as [number, number][]) H.supplyCrate(x, z);
-  H.objZone(0, 0); H.objZone(-22, -22); H.objZone(22, 22);
-  for (const [x, z] of [[-4, -56], [4, -56], [-15, -50], [15, -50], [-56, -4], [-56, 5], [56, -4], [56, 5], [-48, -48], [48, -48], [-48, 48], [48, 48], [-15, -15], [15, -15], [-15, 15], [15, 15], [-36, -15], [36, 15], [-15, 36], [15, -36], [-6, -42], [6, 42], [-42, -1], [42, 1], [-8, -8], [8, -8], [-11, -10], [11, 10], [-29, 0], [29, 1], [-5, -26], [5, -24], [-38, -38], [38, 38]] as [number, number][]) C.spawnPoints.push(new THREE.Vector3(x, 0, z));
-}
-
-// ---------------- MAP 2: PORT IRON HARBOR (Container Terminal + Ocean) ----------------
-function buildHarbor(C: BuilderContext, H: ReturnType<typeof makeCtxHelpers>) {
-  const { scene, tex } = C;
-  H.ground(tex.asphalt, 900, 110);
-  const MAP = 60;
-
-  // Sunlit Ocean to the West (x < -52) with animated shader waves
-  const waterGeo = new THREE.PlaneGeometry(480, 480, 64, 64);
-  const waterMat = new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 } },
-    vertexShader: `varying vec2 vUv; varying float vH; uniform float uTime; void main(){ vUv=uv; vec3 p=position; float w=sin(p.x*0.16+uTime*1.7)*0.18+sin(p.y*0.23+uTime*2.3)*0.12; p.z+=w; vH=w; gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.0); }`,
-    fragmentShader: `varying vec2 vUv; varying float vH; uniform float uTime; void main(){ float s=0.5+0.5*sin(vUv.x*180.0+uTime*2.0)*sin(vUv.y*120.0-uTime*1.4); vec3 col=mix(vec3(0.04,0.17,0.24),vec3(0.32,0.55,0.62),s*0.45+vH*0.5); float sunGlint=pow(max(0.0,s),10.0)*0.35; col+=vec3(1.0,0.62,0.28)*sunGlint; gl_FragColor=vec4(col,1.0); }`,
-  });
-  const water = new THREE.Mesh(waterGeo, waterMat);
-  water.rotation.x = -Math.PI / 2;
-  water.position.set(-280, -0.25, 0);
-  scene.add(water);
-  C.skyMat.uniforms.uWaveMat = { value: waterMat } as never;
-  // Quay concrete edge
-  H.solidBox(-56, 0, 0, 4, 1.2, MAP * 2 + 8, tex.concreteDark, { sMat: 'concrete', mpt: 3 });
-  for (let z = -MAP; z <= MAP; z += 12) {
-    H.bBox(tex.metalRust, -53.8, 0.6, z, 0.3, 0.8, 0.3, 0); // mooring bollards
-    H.bBox(tex.trimConcrete, -52, 0.01, z, 6, 0.02, 0.25, 0, false); // hazard quay lines
-  }
-
-  // Stacked ISO Shipping Containers (2-3 high) with HD corrugated textures!
-  const containerMats = [tex.containerRed, tex.containerBlue, tex.containerOlive, tex.containerYellow];
-  const placeContainer = (x: number, y: number, z: number, ry: number, idx: number, len = 6.06) => {
-    H.solidBox(x, y, z, 2.44, 2.59, len, containerMats[idx % 4], { yaw: ry, sMat: 'metal', mpt: 2.6 });
-    // Corner castings & locking bar handles
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-      const wx = x + sx * 1.16 * Math.cos(ry) + sz * (len / 2 - 0.15) * Math.sin(ry);
-      const wz = z - sx * 1.16 * Math.sin(ry) + sz * (len / 2 - 0.15) * Math.cos(ry);
-      H.bBox(tex.darkMetal, wx, y + 2.52, wz, 0.28, 0.22, 0.28, ry, false);
-    }
-    H.addContact(x, z, 4, len + 1, 0.018, ry);
-  };
-
-  // Container maze grid: rows along X/Z with alley gaps for flanking
-  const rows: [number, number, number, number][] = [
-    [-34, -42, 0, 2], [-34, -24, 0, 3], [-34, -4, 0, 2], [-34, 18, 0, 3], [-34, 40, 0, 2],
-    [-12, -46, Math.PI / 2, 2], [-12, -20, Math.PI / 2, 2], [-12, 10, Math.PI / 2, 3], [-12, 38, Math.PI / 2, 2],
-    [12, -42, 0, 3], [12, -18, 0, 2], [12, 6, 0, 3], [12, 32, 0, 2],
-    [34, -46, Math.PI / 2, 2], [34, -18, Math.PI / 2, 3], [34, 12, Math.PI / 2, 2], [34, 40, Math.PI / 2, 2],
-  ];
-  rows.forEach(([x, z, ry, levels], ri) => {
-    for (let l = 0; l < levels; l++) placeContainer(x, l * 2.59, z, ry, ri + l * 3);
+  const cGeo = new THREE.BoxGeometry(CL, CH, CW);
+  const dummy = new THREE.Object3D();
+  placements.forEach((list, i) => {
+    if (!list.length) return;
+    const inst = new THREE.InstancedMesh(cGeo, mats[i], list.length);
+    list.forEach((p, k) => { dummy.position.set(p.x, p.y, p.z); dummy.rotation.set(0, p.ry, 0); dummy.updateMatrix(); inst.setMatrixAt(k, dummy.matrix); });
+    inst.castShadow = true; inst.receiveShadow = true; inst.frustumCulled = false;
+    scene.add(inst);
   });
 
-  // Giant Gantry Cranes spanning the terminal (iconic harbor skyline & high walkways)
-  const craneMat = tex.containerYellow;
-  for (const cz of [-28, 16]) {
-    for (const cx of [-42, 42]) {
-      H.solidBox(cx, 0, cz, 2.4, 22, 2.4, tex.darkMetal, { sMat: 'metal', mpt: 2 });
-      H.bBox(craneMat, cx, 11, cz, 3.0, 0.5, 3.0, 0);
-      // Cross bracing ladder struts
-      for (let y = 2; y < 20; y += 3) H.bBox(tex.darkMetal, cx, y, cz, 2.6, 0.12, 2.6, 0, false);
+  // ---- warehouses (enterable)
+  const wallMat = tex.metalOlive;
+  const roofMat = tex.metalRust;
+  kit.hollow(-55, 48, 28, 18, 8, wallMat, roofMat, ['s', 'e'], { doorW: 5.4 });
+  kit.hollow(54, 46, 26, 16, 7.5, tex.concrete, roofMat, ['w', 's'], { doorW: 5.4 });
+  kit.hollow(-62, -73, 14, 10, 5.5, tex.sandPlaster, roofMat, ['s']);
+  for (const [x, z] of [[-60, 46], [-50, 52], [56, 44], [50, 49]] as [number, number][]) crates(kit, tex, x, z, rnd() * 3, rnd() > 0.5);
+  for (const [x, z] of [[-60, 41], [-58, 54], [60, 44]] as [number, number][]) kit.barrel(x, z);
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0xffe9b8, emissive: 0xffd48a, emissiveIntensity: 1.8 });
+  for (const [x, z, w] of [[-55, 48, 20], [54, 46, 18]] as [number, number, number][]) { const l = new THREE.Mesh(new THREE.BoxGeometry(w, 0.15, 0.5), lampMat); l.position.set(x, 6.4, z); addG(l); }
+  // office terminal props
+  kit.solid(-62, 0, -76, 6, 1, 1.2, tex.darkMetal, { s: 'metal' });
+
+  // ---- fuel farm: 4 storage tanks
+  const tankMat = tex.waterTank;
+  for (const [x, z] of [[-66, 70], [-48, 72], [-30, 74], [-66, 56]] as [number, number][]) {
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 11, 28), tankMat);
+    tank.position.set(x, 5.5, z); tank.castShadow = true; tank.receiveShadow = true; addG(tank);
+    const lip = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.2, 0.5, 28), tex.darkMetal); lip.position.set(x, 11.2, z); addG(lip);
+    const rust = new THREE.Mesh(new THREE.CylinderGeometry(7.04, 7.04, 1.4, 28, 1, true), tex.metalRust); rust.position.set(x, 0.7, z); addG(rust);
+    for (let h = 2; h < 11; h += 2.4) { const band = new THREE.Mesh(new THREE.TorusGeometry(7.05, 0.07, 6, 36), tex.darkMetal); band.rotation.x = Math.PI / 2; band.position.set(x, h, z); addG(band); }
+    kit.batch(tex.darkMetal, x + 5.2, 5.5, z + 4.5, 0.9, 11, 0.12, 0.7); // ladder rail
+    kit.roundCol(x, z, 7, 11);
+  }
+  for (let x = -66; x < -26; x += 1) kit.batch(tex.metalRust, x, 0.5, 63.5 + Math.sin(x) * 0.0, 1.1, 0.35, 0.35, 0, false); // pipe run
+  for (const [x, z] of [[-36, 62], [-24, 64], [-40, 80], [-58, 80]] as [number, number][]) kit.barrel(x, z);
+
+  // ---- gantry cranes
+  const craneMat = new THREE.MeshStandardMaterial({ color: 0xd09a1c, roughness: 0.5, metalness: 0.45, envMap: tex.envMap, envMapIntensity: 0.8 });
+  for (const cx of [-28, 30]) {
+    const cz = -72;
+    for (const [lx, lz] of [[-9, -8], [9, -8], [-9, 8], [9, 8]] as [number, number][]) {
+      kit.solid(cx + lx, 0, cz + lz, 1.3, 22, 1.3, craneMat, { s: 'metal', walk: false, mpt: 4 });
     }
-    // Elevated horizontal crane boom across the harbor
-    H.solidBox(0, 21, cz, 88, 1.8, 2.6, craneMat, { sMat: 'metal', move: false, walk: true, mpt: 3 });
-    H.bBox(tex.darkMetal, 0, 20.0, cz - 1, 88, 0.4, 0.4, 0, false);
-    H.bBox(tex.darkMetal, 0, 20.0, cz + 1, 88, 0.4, 0.4, 0, false);
-    // Operator cab + cable trolley
-    H.solidBox(-14, 17.5, cz, 3.6, 3.2, 3.0, tex.glass, { sMat: 'metal', mpt: 2 });
-    H.bBox(tex.darkMetal, -14, 19, cz, 4.0, 0.3, 3.4, 0);
+    kit.batch(craneMat, cx, 22.4, cz - 8, 20, 1.4, 1.4); kit.batch(craneMat, cx, 22.4, cz + 8, 20, 1.4, 1.4);
+    kit.batch(craneMat, cx - 9, 22.4, cz, 1.4, 1.4, 17.4); kit.batch(craneMat, cx + 9, 22.4, cz, 1.4, 1.4, 17.4);
+    kit.batch(craneMat, cx, 23.6, cz - 16, 2.2, 2.2, 42); // boom over the water
+    kit.batch(tex.darkMetal, cx, 21.2, cz - 24, 3.4, 2.2, 4); // trolley
+    kit.batch(craneMat, cx, 25.4, cz + 4, 5, 3.2, 5); // cab
+    kit.batch(tex.darkMetal, cx, 14, cz - 24, 0.12, 14, 0.12); // hoist cable
   }
 
-  // Port Warehouse with accessible roof & interior crate cover
-  const wx = -4, wz = 48;
-  H.solidBox(wx, 0, wz - 11, 34, 6.5, 0.6, tex.concrete, { mpt: 3 });
-  H.solidBox(wx, 0, wz + 11, 34, 6.5, 0.6, tex.concrete, { mpt: 3 });
-  H.solidBox(wx - 17, 0, wz, 0.6, 6.5, 22, tex.concrete, { mpt: 3 });
-  H.solidBox(wx + 17, 0, wz, 0.6, 6.5, 22, tex.concrete, { mpt: 3 });
-  H.solidBox(wx, 6.5, wz, 34.5, 0.35, 22.5, tex.concreteDark, { sMat: 'concrete', mpt: 3 });
-  // Rooftop hatch skylights
-  for (let i = -2; i <= 2; i++) H.bBox(tex.glass, wx + i * 5.5, 6.9, wz, 3.4, 0.15, 2.0, 0, false);
-  // Interior loading bay crates & pillars
-  for (const px of [-11, 0, 11]) {
-    H.solidBox(wx + px, 0, wz - 4, 1.1, 6.5, 1.1, tex.trimConcrete, { mpt: 2 });
-    H.solidBox(wx + px + 2, 0, wz + 3, 2.2, 1.9, 1.6, tex.wood, { yaw: 0.2, sMat: 'wood', mpt: 1.4 });
+  // ---- quayside: bollards, ship, light poles
+  for (let x = -B + 8; x <= B - 8; x += 10) {
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 0.7, 10), tex.darkMetal);
+    b.position.set(x, 0.35, -B + 1.2); b.castShadow = true; addG(b);
   }
-  // Access ramp up to warehouse roof from south yard
-  const r: Ramp & { invert?: boolean } = { minX: 4, maxX: 7.5, minZ: 59, maxZ: 70, h0: 0, h1: 6.85, axis: 'z', invert: true };
-  C.ramps.push(r);
-  for (let s = 0; s < 14; s++) { const t = s / 14; H.bBox(tex.concreteDark, 5.75, 6.85 * t + 0.02, 70 - 11 * t, 3.4, 0.06, 0.9, 0, false); }
-
-  // Fuel Tank Farm to the East (big cylindrical tanks with catwalks & pipes)
-  for (const [tx, tz, rad] of [[46, -40, 6], [46, -20, 6], [46, 0, 7.5], [46, 24, 6]] as [number, number, number][]) {
-    const tm = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, 7.5, 28), tex.waterTank);
-    tm.position.set(tx, 3.75, tz); tm.castShadow = true; tm.receiveShadow = true; scene.add(tm);
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(rad, 28, 12, 0, Math.PI * 2, 0, Math.PI * 0.22), tex.trimConcrete);
-    cap.position.set(tx, 7.5, tz); scene.add(cap);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(rad + 0.05, rad + 0.05, 0.24, 28), tex.barrelRed);
-    band.position.set(tx, 3.8, tz); scene.add(band);
-    H.addCol(tx, 3.75, tz, rad * 2, 7.5, rad * 2, 0, 'metal');
-    H.addContact(tx, tz, rad * 2.8, rad * 2.8, 0.02);
-  }
-  // Connecting elevated pipeline
-  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 90, 12), tex.darkMetal);
-  pipe.position.set(46, 5.5, -8); scene.add(pipe);
-
-  // Dockside cargo ships silhouettes & distant city skyline
-  for (const [sx, sz, len] of [[-95, -35, 55], [-105, 38, 62]] as [number, number, number][]) {
-    H.bBox(new THREE.MeshStandardMaterial({ color: 0x283742, roughness: 0.8 }), sx, 2.2, sz, 16, 6.5, len, 0);
-    H.bBox(tex.containerRed, sx, 6.2, sz + 6, 13, 5, 14, 0);
-    H.bBox(tex.containerBlue, sx, 6.2, sz - 12, 13, 5, 12, 0);
-    H.bBox(tex.trimConcrete, sx, 11, sz - len * 0.3, 11, 6, 9, 0);
-  }
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x6b5f53, roughness: 1 });
-  for (let i = 0; i < 40; i++) {
-    const a = (i / 40) * Math.PI * 2;
-    if (a > Math.PI * 0.7 && a < Math.PI * 1.3) continue; // keep ocean open
-    const d = 145 + Math.random() * 80;
-    const bh = 16 + Math.random() * 40;
-    const bm = new THREE.Mesh(boxGeo(18 + Math.random() * 18, bh, 18 + Math.random() * 18, 8), darkMat);
-    bm.position.set(Math.cos(a) * d, bh / 2 - 2, Math.sin(a) * d); scene.add(bm);
-    if (i % 4 === 0) C.smokeColumns.push(new THREE.Vector3(bm.position.x, bh, bm.position.z));
+  kit.batch(tex.darkMetal, 0, 0.5, -B + 0.2, B * 2, 1.0, 0.3, 0, false);
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0x5b2420, roughness: 0.7, metalness: 0.3, envMap: tex.envMap });
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(170, 17, 26), hullMat); hull.position.set(8, 5, -102); addG(hull);
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(168, 1, 24), tex.darkMetal); deck.position.set(8, 13.8, -102); addG(deck);
+  const boot = new THREE.Mesh(new THREE.BoxGeometry(171, 2.5, 26.4), new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.8 })); boot.position.set(8, 0.6, -102); addG(boot);
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(24, 24, 20), tex.waterTank); bridge.position.set(-62, 26, -102); bridge.castShadow = true; addG(bridge);
+  const winds = new THREE.Mesh(new THREE.BoxGeometry(24.4, 3, 20.4), new THREE.MeshStandardMaterial({ color: 0x2a3a44, emissive: 0xffd9a0, emissiveIntensity: 0.7 })); winds.position.set(-62, 32, -102); addG(winds);
+  const funnel = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4, 9, 16), new THREE.MeshStandardMaterial({ color: 0xb23a2e, roughness: 0.6 })); funnel.position.set(-62, 42.5, -102); addG(funnel);
+  const shipBoxes = [0x2f5d8c, 0xc7882b, 0xb23a2e, 0x2e7d4f];
+  for (let i = 0; i < 9; i++) for (let l = 0; l < 3; l++) {
+    if (rnd() < 0.2) continue;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(12, 2.6, 2.44 * 4), new THREE.MeshStandardMaterial({ color: shipBoxes[(i + l) % 4], roughness: 0.7, metalness: 0.2 }));
+    m.position.set(-34 + i * 12.6, 15.5 + l * 2.65, -102); addG(m);
   }
 
-  // Cover, vehicles, barrels, fires
-  for (const [x, z, ry] of [[-20, -8, 0], [2, -8, 0], [24, 8, 0], [-20, 30, 0], [24, -30, 1.57], [0, -34, 1.57], [-44, 0, 0], [-44, 34, 0]] as [number, number, number][]) H.jersey(x, z, ry, 3.4);
-  const bags: THREE.Matrix4[] = [];
-  for (const [x, z, len, ry] of [[-46, -12, 5, 0], [-46, 18, 5, 0], [0, 0, 5, 0], [0, -26, 4.5, 1.57], [26, 26, 4.5, 1.57]] as [number, number, number, number][]) H.sandbagWall(bags, x, z, len, ry);
-  const bagGeo = new THREE.SphereGeometry(0.5, 10, 7); bagGeo.scale(0.72, 0.3, 0.44);
-  const bInst = new THREE.InstancedMesh(bagGeo, tex.sandbag, bags.length);
-  bags.forEach((m, i) => bInst.setMatrixAt(i, m)); bInst.castShadow = true; scene.add(bInst);
-
-  buildDetailedHumvee(scene, tex, -6, -34, 0.5); H.addCol(-6, 1.18, -34, 2.38, 2.36, 5.25, 0.5, 'metal'); H.addContact(-6, -34, 4.6, 7.2, 0.02, 0.5);
-  buildPickupTechnical(scene, tex, 22, 40, -0.8, 'tan'); H.addCol(22, 0.88, 40, 1.98, 1.76, 4.78, -0.8, 'metal'); H.addContact(22, 40, 4, 6.6, 0.02, -0.8);
-  buildDetailedSedan(scene, tex, 8, -48, 1.4, 'rusted'); H.addCol(8, 0.78, -48, 1.92, 1.56, 4.55, 1.4, 'metal'); H.addContact(8, -48, 3.8, 6.2, 0.02, 1.4);
-  for (let i = 0; i < 18; i++) H.explosiveBarrel(-36 + (i % 6) * 14, -46 + Math.floor(i / 6) * 44, i, i % 3 === 0 ? tex.barrelBlue : tex.barrelRed);
-  for (const [x, z] of [[-48, -26], [30, -38], [28, 14], [-4, 36]] as [number, number][]) H.fireDrum(x, z, 1.2);
-  C.smokeColumns.push(new THREE.Vector3(-70, 14, -60), new THREE.Vector3(85, 10, -55));
-
-  // Perimeter walls (ocean side is quay wall!)
-  for (const [x, z, w, d] of [[0, -MAP - 1, 120, 1.4], [0, MAP + 1, 120, 1.4], [MAP + 1, 0, 1.4, 120]] as [number, number, number, number][]) H.solidBox(x, 0, z, w, 4.2, d, tex.concrete, { mpt: 3 });
-  H.addCol(0, 20, -MAP - 3.5, 140, 40, 2, 0, 'concrete', true, false, true);
-  H.addCol(0, 20, MAP + 3.5, 140, 40, 2, 0, 'concrete', true, false, true);
-  H.addCol(MAP + 3.5, 20, 0, 2, 40, 140, 0, 'concrete', true, false, true);
-  H.addCol(-MAP - 3.5, 20, 0, 2, 40, 140, 0, 'concrete', true, false, true);
-
-  for (const [x, z] of [[-4, 32], [4, -32], [28, 0], [-28, 0], [0, 0], [-44, 40]] as [number, number][]) H.supplyCrate(x, z);
-  H.objZone(-30, -15); H.objZone(0, 0); H.objZone(30, 20);
-  for (let i = 0; i < 32; i++) {
-    const x = -46 + (i % 8) * 13 + (Math.random() - 0.5) * 4;
-    const z = -50 + Math.floor(i / 8) * 33 + (Math.random() - 0.5) * 4;
-    if (!isCircleBlocked({ colliders: C.colliders } as WorldData, x, z, 0, 0.8)) C.spawnPoints.push(new THREE.Vector3(x, 0, z));
-  }
-}
-
-// ---------------- MAP 3: DARK RIDGE HIGHLANDS (Mountain Military Outpost) ----------------
-function buildHighlands(C: BuilderContext, H: ReturnType<typeof makeCtxHelpers>) {
-  const { scene, tex } = C;
-  H.ground(tex.rockHD, 900, 90);
-  const MAP = 64;
-
-  // Central rocky plateau & terraced cliff step-ups (walkable ramps connecting tiers!)
-  H.solidBox(0, 0, -28, 44, 2.4, 26, tex.rockHD, { sMat: 'dirt', mpt: 4 });
-  H.solidBox(-30, 0, 12, 22, 2.0, 30, tex.rockHD, { sMat: 'dirt', mpt: 4 });
-  H.solidBox(30, 0, 12, 22, 2.0, 30, tex.rockHD, { sMat: 'dirt', mpt: 4 });
-
-  // Main concrete command bunker (2 story with roof terrace, accessible rear ramp)
-  const bx = 0, bz = -30;
-  H.solidBox(bx, 2.4, bz, 16, 4.2, 12, tex.concrete, { mpt: 3 });
-  H.bBox(tex.trimConcrete, bx, 6.7, bz, 16.8, 0.5, 12.8, 0);
-  for (const sx of [-1, 1]) {
-    H.bBox(tex.concreteDark, bx + sx * 5.5, 6.85, bz, 3.2, 0.95, 0.35, 0);
-    H.bBox(tex.concreteDark, bx + sx * 5.5, 6.85, bz, 0.35, 0.95, 3.2, 0);
-  }
-  // Bunker firing slits (dark recess boxes)
-  for (const sx of [-1, 1]) H.bBox(new THREE.MeshStandardMaterial({ color: 0x0b0d10, roughness: 0.9 }), bx + sx * 8.05, 4.9, bz, 0.08, 0.45, 2.8, 0, false);
-  H.bBox(new THREE.MeshStandardMaterial({ color: 0x0b0d10, roughness: 0.9 }), bx, 4.9, bz + 6.05, 4.2, 0.45, 0.08, 0, false);
-  // Communications mast + radar dish on bunker roof
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.22, 14, 10), tex.darkMetal);
-  mast.position.set(-5, 14, -2); scene.add(mast);
-  const radar = new THREE.Mesh(new THREE.SphereGeometry(3.2, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.45), tex.waterTank);
-  radar.position.set(-5, 10.2, -2); radar.rotation.x = 0.4; scene.add(radar);
-
-  // Watchtowers (4 corner elevated sniper nests with ramps)
-  const watchtower = (x: number, z: number) => {
-    for (const sx of [-2.2, 2.2]) for (const sz of [-2.2, 2.2]) {
-      H.solidBox(x + sx, 0, z + sz, 0.38, 6.5, 0.38, tex.darkMetal, { sMat: 'metal', mpt: 1 });
-      H.bBox(tex.darkMetal, x + sx, 3.2, z + sz, 0.24, 0.16, 0.24, 0, false);
-    }
-    H.solidBox(x, 6.5, z, 5.4, 0.28, 5.4, tex.wood, { sMat: 'wood', mpt: 1.8 });
-    for (const sx of [-2.6, 2.6]) H.bBox(tex.sandbag, x + sx, 7.2, z, 0.32, 0.9, 5.4, 0);
-    for (const sz of [-2.6, 2.6]) H.bBox(tex.sandbag, x, 7.2, z + sz, 5.4, 0.9, 0.32, 0);
-    H.bBox(tex.darkMetal, x, 10.2, z, 5.8, 0.14, 5.8, 0);
-    for (const sx of [-2.6, 2.6]) for (const sz of [-2.6, 2.6]) H.bBox(tex.darkMetal, x + sx, 8.4, z + sz, 0.12, 3.4, 0.12, 0);
-  };
-  watchtower(-22, -22); watchtower(22, -22); watchtower(-22, 22); watchtower(22, 22);
-
-  // Mountain ridgeline cliffs surrounding the outpost (jagged HD rock geometry)
-  const rockMat = tex.rockHD;
-  for (let i = 0; i < 48; i++) {
-    const a = (i / 48) * Math.PI * 2;
-    const d = MAP + 8 + Math.random() * 30;
-    const h = 14 + Math.random() * 34;
-    const g = new THREE.ConeGeometry(12 + Math.random() * 14, h, 7 + Math.floor(Math.random() * 3));
-    const m = new THREE.Mesh(g, rockMat);
-    m.position.set(Math.cos(a) * d, h * 0.42 - 2, Math.sin(a) * d);
-    m.rotation.y = Math.random() * Math.PI;
-    m.castShadow = true; m.receiveShadow = true; scene.add(m);
-    if (i % 4 === 0) C.smokeColumns.push(new THREE.Vector3(m.position.x, h * 0.8, m.position.z));
+  // ---- light poles over yard
+  const poleList: [number, number][] = [[-34, -62], [0, -62], [34, -62], [-34, 6], [0, 6], [34, 6], [-70, 30], [70, 26], [14, 58]];
+  for (const [x, z] of poleList) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 14, 8), tex.darkMetal); pole.position.set(x, 7, z); pole.castShadow = true; addG(pole);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.2, 0.8), new THREE.MeshStandardMaterial({ color: 0xfff1d2, emissive: 0xffc680, emissiveIntensity: 2.2 })); arm.position.set(x, 14.1, z); addG(arm);
+    kit.addCol(x, 7, z, 0.4, 14, 0.4, 0, 'metal', true, false, true);
+    kit.fires.push({ pos: new THREE.Vector3(x, 13.5, z), scale: 1.1, phase: 0, lampOnly: true, color: 0xffc27a });
   }
 
-  // Sandbag fortress lines, HESCO blocks, jersey barricades & ammo crates
-  const bags: THREE.Matrix4[] = [];
-  for (const [x, z, len, ry] of [[0, 18, 9, 0], [-18, 0, 7, 1.57], [18, 0, 7, 1.57], [0, -10, 7, 0], [-34, -34, 5, 0.3], [34, -34, 5, -0.3], [-34, 34, 5, -0.3], [34, 34, 5, 0.3], [-8, 38, 5, 0], [8, 38, 5, 0]] as [number, number, number, number][]) H.sandbagWall(bags, x, z, len, ry, 5);
-  const bagGeo = new THREE.SphereGeometry(0.5, 10, 7); bagGeo.scale(0.72, 0.3, 0.44);
-  const bInst = new THREE.InstancedMesh(bagGeo, tex.sandbag, bags.length);
-  bags.forEach((m, i) => bInst.setMatrixAt(i, m)); bInst.castShadow = true; scene.add(bInst);
-  for (const [x, z, ry] of [[-10, 14, 0], [10, 14, 0], [-10, -14, 0], [10, -14, 0], [-38, 16, 1.57], [38, 16, 1.57], [0, 44, 0], [0, -48, 0]] as [number, number, number][]) H.jersey(x, z, ry, 3.6);
-  for (const [x, z] of [[-6, -20], [6, -20], [-26, 10], [26, 10], [-16, 28], [16, 28], [-36, 0], [36, 0]] as [number, number][]) {
-    H.solidBox(x, 0, z, 2.4, 1.3, 1.6, tex.crateOlive, { yaw: 0.2, sMat: 'metal', mpt: 1.4 });
-    H.solidBox(x + 0.3, 1.3, z + 0.2, 1.4, 1.0, 1.2, tex.wood, { yaw: -0.3, sMat: 'wood', mpt: 1.2 });
+  // ---- open apron cover & vehicles
+  for (const [x, z, ry] of [[-8, 44, 0.1], [8, 44, -0.1], [-20, 8, Math.PI / 2], [20, 10, Math.PI / 2], [0, 12, 0], [-14, 30, 0.3], [16, 32, -0.3], [-44, 20, Math.PI / 2], [44, 18, Math.PI / 2], [0, 66, 0], [-6, 62, 0.4], [6, 62, -0.4]] as [number, number, number][]) jersey(kit, tex, x, z, ry);
+  for (const [x, z, r] of [[-24, 40, 0.3], [24, 38, -0.4], [-4, 24, 0], [48, 30, 1.2], [-46, 34, 0.8]] as [number, number, number][]) crates(kit, tex, x, z, r, rnd() > 0.4);
+  for (const [x, z] of [[-12, 36], [14, 20], [-26, 12], [30, 36], [4, -66], [-4, 10], [64, 10]] as [number, number][]) kit.barrel(x, z);
+  for (const [x, z] of [[-42, 12], [42, 8], [-20, -66], [10, 50]] as [number, number][]) kit.drum(x, z, true);
+  placeVehicles(kit, scene, tex, [
+    { t: 'humvee', x: 8, z: 54, ry: 0.35 }, { t: 'humvee', x: -40, z: 28, ry: 1.2 }, { t: 'pickup', x: 36, z: 12, ry: -0.9, v: 'tan' },
+    { t: 'sedan', x: -22, z: 52, ry: 0.5, v: 'taxi' }, { t: 'sedan', x: 20, z: 56, ry: -2.2, v: 'burnt' }, { t: 'pickup', x: -4, z: -68, ry: 1.57, v: 'white' },
+    { t: 'sedan', x: 62, z: 24, ry: 1.6, v: 'rusted' }, { t: 'sedan', x: -70, z: -20, ry: 1.4, v: 'slate' },
+  ]);
+  kit.smoke.push(new THREE.Vector3(34, 14, -104), new THREE.Vector3(-30, 12, -112), new THREE.Vector3(-120, 10, 20), new THREE.Vector3(130, 10, -40));
+
+  // ---- skyline silhouettes: tank farms, chimneys and cranes beyond the fence
+  const sil = new THREE.MeshStandardMaterial({ color: 0x59636b, roughness: 1 });
+  for (let i = 0; i < 46; i++) {
+    const a = (i / 46) * Math.PI * 2;
+    const dist = B + 70 + rnd() * 120;
+    const x = Math.cos(a) * dist, z = Math.sin(a) * dist * 0.9;
+    if (z < -B - 20) continue;
+    const m = new THREE.Mesh(rnd() > 0.5 ? new THREE.CylinderGeometry(9 + rnd() * 8, 9 + rnd() * 8, 14 + rnd() * 20, 14) : new THREE.BoxGeometry(18 + rnd() * 26, 12 + rnd() * 42, 18 + rnd() * 26), sil);
+    m.position.set(x, 8, z); addG(m);
   }
-
-  // Convoy of armored Humvees & technicals
-  [[-12, 24, 0.3], [14, 24, -0.4], [-36, -12, 1.5], [36, -12, -1.5], [0, -46, 0.1]].forEach(([x, z, ry]) => { buildDetailedHumvee(scene, tex, x, z, ry); H.addCol(x, 1.18, z, 2.38, 2.36, 5.25, ry, 'metal'); H.addContact(x, z, 4.6, 7.2, 0.02, ry); });
-  buildPickupTechnical(scene, tex, 20, 40, -0.7, 'tan'); H.addCol(20, 0.88, 40, 1.98, 1.76, 4.78, -0.7, 'metal');
-
-  // Barrels, fuel dumps, burning wrecks
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    H.explosiveBarrel(Math.cos(a) * (12 + (i % 3) * 14), Math.sin(a) * (12 + (i % 4) * 11), i);
-  }
-  for (const [x, z] of [[-14, -6], [14, -6], [-28, 28], [28, 28], [0, 42]] as [number, number][]) H.fireDrum(x, z, 1.3);
-
-  for (const [x, z] of [[0, 28], [-28, -12], [28, -12], [0, -14], [-38, 36], [38, -36]] as [number, number][]) H.supplyCrate(x, z);
-  H.objZone(0, -26); H.objZone(0, 14); H.objZone(26, 26);
-  H.addCol(0, 20, -MAP - 3.5, 150, 40, 2, 0, 'concrete', true, false, true);
-  H.addCol(0, 20, MAP + 3.5, 150, 40, 2, 0, 'concrete', true, false, true);
-  H.addCol(-MAP - 3.5, 20, 0, 2, 40, 150, 0, 'concrete', true, false, true);
-  H.addCol(MAP + 3.5, 20, 0, 2, 40, 150, 0, 'concrete', true, false, true);
-  for (let i = 0; i < 32; i++) {
-    const a = (i / 32) * Math.PI * 2;
-    const r = 34 + (i % 4) * 7;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (!isCircleBlocked({ colliders: C.colliders } as WorldData, x, z, 0, 0.8)) C.spawnPoints.push(new THREE.Vector3(x, 0, z));
-  }
-}
-
-export function buildMapWorld(scene: THREE.Scene, opts: BuildWorldOpts): WorldData {
-  const map = opts.mapId;
-  const palettes: Record<MapId, { top: string; mid: string; hor: string; sun: string; cd: string; cl: string; fog: number; density: number; sunDir: THREE.Vector3 }> = {
-    al_rashid: { top: '#1c385c', mid: '#8c614f', hor: '#eb6430', sun: '#ff9c45', cd: '#302830', cl: '#d16232', fog: 0xc78552, density: 0.0046, sunDir: new THREE.Vector3(-0.26, 0.19, -0.95).normalize() },
-    harbor: { top: '#163b5c', mid: '#5c7c8e', hor: '#f0a46c', sun: '#ffc07a', cd: '#2b3b48', cl: '#e5a473', fog: 0x9e9d92, density: 0.0040, sunDir: new THREE.Vector3(-0.85, 0.22, -0.42).normalize() },
-    highlands: { top: '#102a4a', mid: '#5c6c79', hor: '#e39662', sun: '#ffbd7a', cd: '#26323c', cl: '#d79b72', fog: 0x8a969e, density: 0.0036, sunDir: new THREE.Vector3(-0.55, 0.28, -0.79).normalize() },
-  };
-  const pal = palettes[map];
-  const C = createCtx(scene, opts, { top: pal.top, mid: pal.mid, horizon: pal.hor, sun: pal.sun, cloudDark: pal.cd, cloudLit: pal.cl }, pal.sunDir, pal.fog, pal.density);
-  const H = makeCtxHelpers(C);
-
-  if (map === 'al_rashid') buildAlRashid(C, H);
-  else if (map === 'harbor') buildHarbor(C, H);
-  else buildHighlands(C, H);
-
-  H.flushBatches();
-
-  // Shared point lights for fire & muzzle flashes
-  const fireLights: THREE.PointLight[] = [];
-  for (let i = 0; i < 5; i++) { const pl = new THREE.PointLight(0xff7a22, 0, 24, 1.6); scene.add(pl); fireLights.push(pl); }
-
-  const playerStart = map === 'harbor' ? new THREE.Vector3(-38, 0, 46) : map === 'highlands' ? new THREE.Vector3(0, 0, 44) : new THREE.Vector3(0, 0, 32);
+  for (const [x, z] of [[-110, 40], [100, -30], [130, 60]] as [number, number][]) { const ch = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.4, 64, 12), sil); ch.position.set(x, 30, z); addG(ch); }
 
   return {
-    colliders: C.colliders,
-    ramps: C.ramps,
-    barrels: C.barrels,
-    fires: C.fires,
-    smokeColumns: C.smokeColumns,
-    spawnPoints: C.spawnPoints,
-    ammoCrates: C.ammoCrates,
-    playerStart,
-    sunLight: scene.children.find((o) => (o as THREE.DirectionalLight).isDirectionalLight && (o as THREE.DirectionalLight).castShadow) as THREE.DirectionalLight,
-    skyMat: C.skyMat,
-    objectives: C.objectives,
-    update: (time: number, playerPos: THREE.Vector3) => {
-      C.skyMat.uniforms.uTime.value = time;
-      const waveMat = C.skyMat.uniforms.uWaveMat?.value as THREE.ShaderMaterial | undefined;
-      if (waveMat) waveMat.uniforms.uTime.value = time;
-      const sx = Math.round(playerPos.x / 2) * 2, sz = Math.round(playerPos.z / 2) * 2;
-      const sun = C.sunDir;
-      C.ramps.length; void sx; void sz; void sun;
-      const sunL = scene.children.find((o) => (o as THREE.DirectionalLight).isDirectionalLight && (o as THREE.DirectionalLight).castShadow) as THREE.DirectionalLight | undefined;
-      if (sunL) {
-        sunL.target.position.set(sx, 0, sz);
-        sunL.position.set(sx + C.sunDir.x * 140, C.sunDir.y * 140, sz + C.sunDir.z * 140);
-        sunL.target.updateMatrixWorld();
-      }
-      const fires: FireSource[] = C.fires;
-      const byDist = fires.map((f) => ({ f, d: (f.pos.x - playerPos.x) ** 2 + (f.pos.z - playerPos.z) ** 2 })).sort((a, b) => a.d - b.d);
-      for (let i = 0; i < fireLights.length; i++) {
-        const pl = fireLights[i];
-        if (byDist[i] && byDist[i].d < 3600) {
-          const f = byDist[i].f;
-          pl.position.set(f.pos.x, f.pos.y + 0.6, f.pos.z);
-          pl.intensity = (C.isMobile ? 10 : 15) * (0.8 + Math.sin(time * 13 + f.phase) * 0.15) * f.scale;
-        } else pl.intensity = 0;
-      }
-    },
+    playerStart: new THREE.Vector3(0, 0, 74),
+    ammo: [[0, 70], [-52, 36], [52, 32], [0, -8], [-34, -36], [34, -36], [-2, -62], [0, 30]],
+    menuCam: { pos: [14, 5.5, 66], look: [-4, 7, -46], sway: 1.2 },
+    zones: [
+      { name: 'TERMINAL CONTROL OFFICE', x: -62, z: -73, r: 11 },
+      { name: 'CRANE ROW — QUAYSIDE', x: 0, z: -74, r: 24 },
+      { name: 'FUEL FARM', x: -52, z: 68, r: 22 },
+      { name: 'WEST WAREHOUSE', x: -55, z: 48, r: 17 },
+      { name: 'EAST WAREHOUSE', x: 54, z: 46, r: 16 },
+      { name: 'SOUTH GATE — INSERTION', x: 0, z: 68, r: 18 },
+      { name: 'CONTAINER CANYONS — NORTH', x: 0, z: -48, r: 22 },
+      { name: 'CONTAINER CANYONS — CENTRAL', x: 0, z: -22, r: 24 },
+      { name: 'WEST STACK WALL', x: -76, z: 0, r: 14 },
+      { name: 'EAST STACK WALL', x: 76, z: 0, r: 14 },
+      { name: 'MAIN APRON', x: 0, z: 34, r: 30 },
+    ],
   };
 }
 
-// Re-export geometry/physics helpers for engine compatibility
-export { raycastWorld, raySphere, hasLineOfSight, getGroundHeightAt, resolvePlayerCollision, isCircleBlocked };
+// ------------------------------------------------------------------ FROSTLINE STATION
+function buildFrost(kit: Kit, scene: THREE.Scene, tex: TextureSet, B: number, rnd: () => number): Built {
+  const addG = (o: THREE.Object3D) => { scene.add(o); return o; };
+  const hutMat = tex.metalOlive.clone(); hutMat.color.setHex(0x86917e); hutMat.side = THREE.DoubleSide;
+  const snowCap = new THREE.MeshStandardMaterial({ color: 0xeaf1f8, roughness: 0.85 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xdfe6ec, roughness: 0.5, metalness: 0.15, envMap: tex.envMap, envMapIntensity: 0.5 });
+  const wallMat = tex.concrete.clone(); wallMat.color.setHex(0xb7c0c8);
+  const roofMat = tex.metalRust.clone(); roofMat.color.setHex(0x6e7f86);
+
+  // ---- radome complex (north)
+  kit.hollow(0, -60, 30, 20, 6.5, wallMat, roofMat, ['s', 'w', 'e'], { doorW: 5 });
+  const tower = new THREE.Mesh(new THREE.CylinderGeometry(5, 6.4, 9, 20), white); tower.position.set(0, 11, -60); tower.castShadow = true; addG(tower);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(10.5, 36, 24), new THREE.MeshStandardMaterial({ color: 0xf1f5f8, roughness: 0.34, metalness: 0.1, envMap: tex.envMap, envMapIntensity: 0.7 }));
+  dome.position.set(0, 22, -60); dome.castShadow = true; addG(dome);
+  for (let i = 0; i < 9; i++) { const rib = new THREE.Mesh(new THREE.TorusGeometry(10.55, 0.07, 6, 48), new THREE.MeshStandardMaterial({ color: 0xb4bec6, roughness: 0.6 })); rib.position.set(0, 22, -60); rib.rotation.y = (i / 9) * Math.PI; addG(rib); }
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), new THREE.MeshStandardMaterial({ color: 0xff2a1a, emissive: 0xff1a0a, emissiveIntensity: 3 })); beacon.position.set(0, 33.2, -60); addG(beacon);
+  // interior consoles with glowing screens
+  const screenMat = new THREE.MeshStandardMaterial({ color: 0x0b2a33, emissive: 0x22d3ee, emissiveIntensity: 1.6 });
+  for (let i = -2; i <= 2; i++) { kit.solid(i * 4.6, 0, -66, 3, 1.1, 1.1, tex.darkMetal, { s: 'metal' }); kit.batch(screenMat, i * 4.6, 1.5, -66.2, 2.6, 0.8, 0.08, 0, false); }
+  kit.solid(-10, 0, -56, 2, 1.8, 6, tex.darkMetal, { s: 'metal' }); kit.solid(10, 0, -56, 2, 1.8, 6, tex.darkMetal, { s: 'metal' });
+
+  // ---- hangar (west) & fuel depot (east)
+  kit.hollow(-60, -58, 30, 24, 10, wallMat, roofMat, ['e', 's'], { doorW: 8 });
+  placeVehicles(kit, scene, tex, [{ t: 'humvee', x: -62, z: -58, ry: 1.2 }, { t: 'pickup', x: -54, z: -64, ry: 0.4, v: 'white' }]);
+  crates(kit, tex, -70, -52, 0.3, true); crates(kit, tex, -52, -50, 1.2);
+  const tankM = white;
+  for (const [x, z] of [[62, -62], [78, -58], [62, -44], [78, -42]] as [number, number][]) {
+    const t = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 8, 24), tankM); t.position.set(x, 4, z); t.castShadow = true; t.receiveShadow = true; addG(t);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 5.3, 0.7, 24), snowCap); cap.position.set(x, 8.2, z); addG(cap);
+    kit.roundCol(x, z, 5.2, 8);
+  }
+  for (let x = 62; x < 79; x += 1) kit.batch(tex.metalRust, x, 0.5, -52, 1.1, 0.35, 0.35, 0, false);
+  for (const [x, z] of [[68, -52], [72, -52], [56, -50], [84, -50]] as [number, number][]) kit.barrel(x, z);
+
+  // ---- comms lattice tower
+  for (const [lx, lz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]] as [number, number][]) kit.batch(tex.darkMetal, 30 + lx * 0.7, 17, -24 + lz * 0.7, 0.26, 34, 0.26, 0, true, lz * 0.01, -lx * 0.01);
+  for (let y = 3; y < 33; y += 3.5) { const s = 1.2 - y * 0.012; kit.batch(tex.darkMetal, 30, y, -24 - 1.1 * s, 2.3 * s, 0.12, 0.12, 0); kit.batch(tex.darkMetal, 30, y, -24 + 1.1 * s, 2.3 * s, 0.12, 0.12, 0); kit.batch(tex.darkMetal, 30 + 1.1 * s, y, -24, 0.12, 0.12, 2.3 * s, 0); kit.batch(tex.darkMetal, 30 - 1.1 * s, y, -24, 0.12, 0.12, 2.3 * s, 0); }
+  const tb = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), new THREE.MeshStandardMaterial({ color: 0xff2a1a, emissive: 0xff1a0a, emissiveIntensity: 3 })); tb.position.set(30, 34.4, -24); addG(tb);
+  kit.addCol(30, 17, -24, 3.4, 34, 3.4, 0, 'metal', true, false, true);
+  kit.solid(30, 0, -18, 5, 3.4, 4, wallMat, { mpt: 2 });
+
+  // ---- Quonset barracks rows
+  const hutDoorMat = new THREE.MeshStandardMaterial({ color: 0x3a2f27, roughness: 0.8 });
+  const hutLen = 15;
+  const hutGeoMain = new THREE.CylinderGeometry(4.3, 4.3, hutLen, 22, 1, false, 0, Math.PI);
+  hutGeoMain.rotateX(Math.PI / 2); hutGeoMain.rotateZ(Math.PI / 2);
+  const hutRows: [number, number][] = [];
+  for (const side of [-1, 1]) for (const z of [-14, 8, 30, 52]) hutRows.push([side * 50, z]);
+  hutRows.push([-22, 66], [22, 66]);
+  for (const [x, z] of hutRows) {
+    const hut = new THREE.Mesh(hutGeoMain, hutMat);
+    hut.position.set(x, 0, z); hut.castShadow = true; hut.receiveShadow = true; addG(hut);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(4.34, 4.34, hutLen - 0.6, 22, 1, true, 0.5, Math.PI - 1.0), snowCap);
+    cap.geometry.rotateX(Math.PI / 2); cap.geometry.rotateZ(Math.PI / 2); cap.scale.setScalar(1.025); cap.position.set(x, 0.06, z); addG(cap);
+    for (const ez of [-1, 1]) {
+      const wallEnd = new THREE.Mesh(new THREE.CircleGeometry(4.3, 20, 0, Math.PI), tex.darkMetal);
+      wallEnd.position.set(x, 0, z + ez * (hutLen / 2)); wallEnd.rotation.y = ez < 0 ? Math.PI : 0; addG(wallEnd);
+      kit.batch(hutDoorMat, x, 1.15, z + ez * (hutLen / 2 + 0.05), 1.5, 2.3, 0.1, 0, false);
+    }
+    // collision: low walls + roof block so the hut is solid cover
+    kit.addCol(x, 2.1, z, 8.4, 4.2, hutLen, 0, 'metal');
+    for (const dx of [-1, 1]) kit.batch(snowCap, x + dx * 4.5, 0.25, z, 1.4, 0.5, hutLen - 1, 0, false);
+  }
+
+  // ---- guard checkpoint at the south gate
+  kit.hollow(14, 70, 6, 5, 3.4, wallMat, roofMat, ['w'], { doorW: 1.6 });
+  for (const x of [-14, -10, 10]) jersey(kit, tex, x, 72, 0, 3.2);
+  kit.solid(-3.2, 0, 70, 0.5, 1.0, 0.5, tex.darkMetal, { s: 'metal' }); kit.solid(3.2, 0, 70, 0.5, 1.0, 0.5, tex.darkMetal, { s: 'metal' });
+  kit.batch(new THREE.MeshStandardMaterial({ color: 0xd8c43a, roughness: 0.6 }), 0, 1.15, 70, 6.2, 0.14, 0.14, 0, false); // barrier arm
+  for (let x = -B + 4; x <= B - 4; x += 2) { if (Math.abs(x) < 8) continue; kit.batch(tex.darkMetal, x, 1.0, 78, 0.07, 2.0, 0.07, 0, false); }
+  kit.batch(tex.darkMetal, 0, 1.55, 78, B * 2 - 8, 0.05, 0.05, 0, false);
+
+  // ---- central yard: cover, wrecks, heaters & floodlights
+  for (const [x, z, ry] of [[-10, 22, 0.2], [10, 24, -0.2], [0, 10, 1.57], [-24, 0, 0.3], [24, 2, -0.3], [-12, -18, 0], [12, -20, 0], [0, -34, 1.57], [-30, 40, 1.4], [32, 38, 1.7]] as [number, number, number][]) jersey(kit, tex, x, z, ry);
+  for (const [x, z, r, big] of [[-18, 34, 0.4, true], [18, 30, -0.5, false], [-6, -6, 0.2, true], [8, -8, -0.6, false], [-36, 20, 1.0, false], [38, -4, 0.2, true]] as [number, number, number, boolean][]) crates(kit, tex, x, z, r, big);
+  placeVehicles(kit, scene, tex, [
+    { t: 'humvee', x: -8, z: 48, ry: 0.4 }, { t: 'pickup', x: 14, z: 14, ry: -0.7, v: 'white' }, { t: 'humvee', x: 28, z: -30, ry: 2.4 },
+    { t: 'sedan', x: -26, z: -26, ry: 0.9, v: 'burnt' }, { t: 'pickup', x: 40, z: 52, ry: 0.5, v: 'tan' }, { t: 'sedan', x: -38, z: 62, ry: 1.9, v: 'slate' },
+  ]);
+  for (const [x, z] of [[-14, 12], [16, -6], [-30, -34], [44, 20], [-44, -8], [26, 50], [-20, 56], [0, -44]] as [number, number][]) kit.barrel(x, z);
+  for (const [x, z] of [[-6, 30], [6, 0], [-18, -4], [20, -22], [-50, 60], [50, 62]] as [number, number][]) kit.drum(x, z, true, tex.metalOlive);
+  const floodPanel = new THREE.MeshStandardMaterial({ color: 0xfff3d8, emissive: 0xffd9a0, emissiveIntensity: 2.4 });
+  for (const [x, z] of [[-26, 18], [26, 20], [-26, -22], [26, -26], [0, 60], [-36, -42], [38, 40]] as [number, number][]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 12, 8), tex.darkMetal); pole.position.set(x, 6, z); pole.castShadow = true; addG(pole);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 0.3), floodPanel); panel.position.set(x, 12.3, z); panel.rotation.x = 0.35; addG(panel);
+    kit.addCol(x, 6, z, 0.42, 12, 0.42, 0, 'metal', true, false, true);
+    kit.fires.push({ pos: new THREE.Vector3(x, 11.4, z), scale: 1.25, phase: 0, lampOnly: true, color: 0xffcf94 });
+  }
+
+  // ---- pine forest: merged tree geometry instanced across belts & groves
+  const parts: THREE.BufferGeometry[] = [];
+  const addPart = (g: THREE.BufferGeometry, y: number, c0: THREE.Color, c1: THREE.Color) => {
+    g.translate(0, y, 0);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.max(0, Math.min(1, (pos.getY(i) - (y - 1.5)) / 3));
+      const c = c0.clone().lerp(c1, t);
+      cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    parts.push(g);
+  };
+  const dg = new THREE.Color(0x1d3a2a), sg = new THREE.Color(0xdbe8ef), br = new THREE.Color(0x3a2a1e);
+  addPart(new THREE.CylinderGeometry(0.22, 0.36, 3.2, 7), 1.6, br, br);
+  addPart(new THREE.ConeGeometry(2.5, 3.4, 9), 3.4, dg, sg);
+  addPart(new THREE.ConeGeometry(1.95, 3.0, 9), 5.2, dg, sg);
+  addPart(new THREE.ConeGeometry(1.35, 2.6, 9), 6.8, dg, sg);
+  const treeGeo = mergeGeometries(parts.map((p) => p.toNonIndexed()))!;
+  const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  const stub = { colliders: kit.colliders, bounds: B } as unknown as WorldData;
+  const treePos: { x: number; z: number; s: number; solid: boolean }[] = [];
+  let solidTrees = 0;
+  for (let t = 0; t < 4200 && treePos.length < 420; t++) {
+    const outer = rnd() < 0.62;
+    let x: number, z: number;
+    if (outer) { // belt around the perimeter, partly outside the fence for depth
+      const edge = Math.floor(rnd() * 4), d = B - 14 + rnd() * 70, along = (rnd() * 2 - 1) * (B + 50);
+      x = edge === 0 ? -d : edge === 1 ? d : along; z = edge === 2 ? -d : edge === 3 ? d : along;
+    } else { x = (rnd() * 2 - 1) * (B - 10); z = (rnd() * 2 - 1) * (B - 10); if (Math.abs(x) < 38 && Math.abs(z + 5) < 62) continue; }
+    if (Math.abs(x) < B - 3 && Math.abs(z) < B - 3 && isCircleBlocked(stub, x, z, 0, 3.4)) continue;
+    const inside = Math.abs(x) < B - 4 && Math.abs(z) < B - 4;
+    const solid = inside && solidTrees < 90;
+    if (solid) { solidTrees++; kit.addCol(x, 4, z, 0.9, 8, 0.9, 0, 'wood', true, false, true); }
+    treePos.push({ x, z, s: 0.8 + rnd() * 0.75, solid });
+  }
+  const trees = new THREE.InstancedMesh(treeGeo, treeMat, treePos.length);
+  const d2 = new THREE.Object3D();
+  treePos.forEach((t, i) => { d2.position.set(t.x, 0, t.z); d2.rotation.set(0, rnd() * 6, 0); d2.scale.set(t.s, t.s * (0.9 + rnd() * 0.3), t.s); d2.updateMatrix(); trees.setMatrixAt(i, d2.matrix); });
+  trees.castShadow = true; trees.receiveShadow = true; trees.frustumCulled = false;
+  addG(trees);
+
+  // ---- snow drifts
+  const driftGeo = new THREE.SphereGeometry(1, 12, 8);
+  const drifts = new THREE.InstancedMesh(driftGeo, snowCap, 90);
+  for (let i = 0; i < 90; i++) {
+    const x = (rnd() * 2 - 1) * (B - 4), z = (rnd() * 2 - 1) * (B - 4);
+    d2.position.set(x, -0.25, z); d2.rotation.set(0, rnd() * 3, 0); const s = 1.6 + rnd() * 3.4; d2.scale.set(s * 1.6, s * 0.38, s); d2.updateMatrix(); drifts.setMatrixAt(i, d2.matrix);
+  }
+  drifts.receiveShadow = true; drifts.frustumCulled = false;
+  addG(drifts);
+
+  // ---- distant mountains
+  const mtnMat = new THREE.MeshStandardMaterial({ color: 0xaebbd0, roughness: 1 });
+  for (let i = 0; i < 28; i++) {
+    const a = (i / 28) * Math.PI * 2, dist = 330 + rnd() * 90, h = 90 + rnd() * 110;
+    const m = new THREE.Mesh(new THREE.ConeGeometry(80 + rnd() * 60, h, 7), mtnMat);
+    m.position.set(Math.cos(a) * dist, h * 0.3, Math.sin(a) * dist); addG(m);
+  }
+  kit.smoke.push(new THREE.Vector3(-30, 6, -150));
+
+  return {
+    playerStart: new THREE.Vector3(0, 0, 82),
+    ammo: [[0, 76], [-30, 30], [30, 26], [0, -20], [-48, -34], [48, -34], [0, -46], [-16, 54]],
+    menuCam: { pos: [16, 4.5, 70], look: [0, 14, -60], sway: 1.2 },
+    zones: [
+      { name: 'RADOME COMPLEX — CONTROL BUILDING', x: 0, z: -60, r: 20 },
+      { name: 'AIRCRAFT HANGAR', x: -60, z: -58, r: 20 },
+      { name: 'FUEL DEPOT', x: 70, z: -52, r: 20 },
+      { name: 'COMMS TOWER', x: 30, z: -24, r: 11 },
+      { name: 'SOUTH GATE — CHECKPOINT', x: 0, z: 74, r: 16 },
+      { name: 'BARRACKS ROW — WEST', x: -50, z: 20, r: 36 },
+      { name: 'BARRACKS ROW — EAST', x: 50, z: 20, r: 36 },
+      { name: 'PINE FOREST — WEST', x: -84, z: 0, r: 18 },
+      { name: 'PINE FOREST — EAST', x: 84, z: 0, r: 18 },
+      { name: 'CENTRAL YARD', x: 0, z: 10, r: 40 },
+    ],
+  };
+}

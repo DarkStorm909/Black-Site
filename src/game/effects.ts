@@ -201,7 +201,7 @@ export class EffectsManager {
   private _v1 = new THREE.Vector3();
   private _dummy = new THREE.Object3D();
 
-  constructor(scene: THREE.Scene, sprites: SpriteTextures, quality: 'low' | 'medium' | 'high') {
+  constructor(scene: THREE.Scene, sprites: SpriteTextures, quality: 'low' | 'medium' | 'high' | 'ultra') {
     this.intensityScale = quality === 'low' ? 0.5 : quality === 'medium' ? 0.8 : 1;
     this.smoke = new ParticlePool(scene, quality === 'low' ? 900 : 1700, sprites.smoke, false);
     this.glow = new ParticlePool(scene, quality === 'low' ? 500 : 1100, sprites.spark, true);
@@ -443,7 +443,40 @@ export class EffectsManager {
     c.floorY = floorY;
   }
 
-  public update(dt: number, time: number, camPos: THREE.Vector3, fires: { pos: THREE.Vector3; scale: number; phase: number }[], smokeColumns: THREE.Vector3[]) {
+  public weather: 'none' | 'snow' = 'none';
+  private snowTimer = 0;
+
+  // Molotov / incendiary burning ground patch (call every frame while active)
+  public fireZone(pos: THREE.Vector3, radius: number) {
+    for (let i = 0; i < 3; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * radius;
+      const heat = 1.2 + Math.random() * 0.9;
+      this.glow.spawn(pos.x + Math.cos(a) * r, pos.y + 0.1, pos.z + Math.sin(a) * r, 0, 1.8 + Math.random() * 1.8, 0, 0.45 + Math.random() * 0.35, 1.1, 0.3, 0.95, 2.1 * heat, 0.8 * heat, 0.18, -1.2, 1.2);
+    }
+    if (Math.random() < 0.35) this.smoke.spawn(pos.x + (Math.random() - 0.5) * radius, pos.y + 0.6, pos.z + (Math.random() - 0.5) * radius, 0.3, 2.2, 0.2, 2.6, 0.7, 3.2, 0.4, 0.14, 0.13, 0.12, -0.2, 0.3);
+  }
+
+  public flashBang(pos: THREE.Vector3) {
+    this.glow.spawn(pos.x, pos.y + 0.3, pos.z, 0, 0, 0, 0.35, 5.5, 8, 1, 2.6, 2.6, 2.4, 0, 0);
+    for (let i = 0; i < 26; i++) {
+      const a = Math.random() * Math.PI * 2, s = 5 + Math.random() * 9;
+      this.glow.spawn(pos.x, pos.y + 0.3, pos.z, Math.cos(a) * s, 1 + Math.random() * 4, Math.sin(a) * s, 0.35 + Math.random() * 0.3, 0.3, 0.05, 1, 2.4, 2.4, 2.2, 6, 1.5);
+    }
+  }
+
+  public update(dt: number, time: number, camPos: THREE.Vector3, fires: { pos: THREE.Vector3; scale: number; phase: number; lampOnly?: boolean }[], smokeColumns: THREE.Vector3[]) {
+    if (this.weather === 'snow') {
+      this.snowTimer -= dt;
+      if (this.snowTimer <= 0) {
+        this.snowTimer = 0.03;
+        for (let i = 0; i < 2; i++) {
+          const x = camPos.x + (Math.random() - 0.5) * 46, z = camPos.z + (Math.random() - 0.5) * 46;
+          const y = camPos.y + 4 + Math.random() * 10;
+          const vy = -(1.6 + Math.random() * 1.6);
+          this.glow.spawn(x, y, z, (Math.random() - 0.3) * 1.2, vy, (Math.random() - 0.5) * 0.8, Math.min(7, (y + 0.4) / -vy), 0.085 + Math.random() * 0.06, 0.07, 0.7, 1.1, 1.2, 1.35, 0, 0);
+        }
+      }
+    }
     this.smoke.update(dt);
     this.glow.update(dt);
 
@@ -528,6 +561,7 @@ export class EffectsManager {
     const emitFire = this.fireTimer <= 0;
     if (emitFire) this.fireTimer = 0.035;
     for (const f of fires) {
+      if (f.lampOnly) continue;
       const d2 = (f.pos.x - camPos.x) ** 2 + (f.pos.z - camPos.z) ** 2;
       if (d2 > 6400) continue;
       if (emitFire) {

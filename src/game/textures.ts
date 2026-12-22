@@ -3,52 +3,6 @@ import asphaltUrl from '../assets/tex-asphalt.jpg';
 import concreteUrl from '../assets/tex-concrete.jpg';
 import brickUrl from '../assets/tex-brick.jpg';
 import rustUrl from '../assets/tex-rust.jpg';
-import { makeCarbonFiberHD, makeContainerHD, makeCamoHD, makeGunmetalHD, makeKnurlHD, makePolymerHD, makeRockHD, hdStandard, normalFromTexture, roughFromTexture } from './textures-hd';
-import { OPERATOR_SKINS, WeaponSkin } from './config';
-
-// Apply live operator camo & weapon cerakote skins to the shared materials
-export function applyOperatorSkin(tex: TextureSet, skinId: string) {
-  const skin = OPERATOR_SKINS.find((s) => s.id === skinId) || OPERATOR_SKINS[0];
-  if (tex.camoDesert.map) tex.camoDesert.map.dispose();
-  tex.camoDesert.map = makeCamoHD(skin.camoColors, skin.id === 'urban');
-  tex.camoDesert.needsUpdate = true;
-  tex.sleeveMatColor?.set(skin.sleeveTint);
-}
-
-export function applyWeaponSkin(tex: TextureSet, skinId: string) {
-  const skin: WeaponSkin = ([
-    { id: 'factory', name: '', primary: '#1d2025', secondary: '#8f7c5e', accent: '#38bdf8', metallic: 0.85 },
-    { id: 'fde', name: '', primary: '#6b5c43', secondary: '#b29a72', accent: '#fbbf24', metallic: 0.35 },
-    { id: 'carbon', name: '', primary: '#141619', secondary: '#272b31', accent: '#22d3ee', metallic: 0.65 },
-    { id: 'crimson', name: '', primary: '#5c1518', secondary: '#8b262a', accent: '#ef4444', metallic: 0.6 },
-    { id: 'digital', name: '', primary: '#2d455e', secondary: '#53728f', accent: '#60a5fa', metallic: 0.45 },
-    { id: 'gold', name: '', primary: '#8a6a24', secondary: '#d6ac4b', accent: '#fde047', metallic: 0.92 },
-  ] as WeaponSkin[]).find((s) => s.id === skinId) || null as unknown as WeaponSkin;
-  if (!skin) return;
-  tex.weaponMetal.color.set(skin.primary);
-  tex.weaponMetal.metalness = skin.metallic;
-  tex.weaponPolymer.color.set(skin.primary).multiplyScalar(1.12);
-  tex.weaponFde.color.set(skin.secondary);
-  tex.weaponAccent.color.set(skin.accent);
-  if (skin.id === 'carbon') {
-    tex.weaponMetal.map = tex.carbonHD.map;
-    tex.weaponMetal.normalMap = tex.carbonHD.normalMap;
-  } else {
-    tex.weaponMetal.map = tex.gunmetalHD.map;
-    tex.weaponMetal.normalMap = tex.gunmetalHD.normalMap;
-  }
-  tex.weaponMetal.needsUpdate = true;
-  tex.weaponPolymer.needsUpdate = true;
-  tex.weaponFde.needsUpdate = true;
-  tex.weaponAccent.needsUpdate = true;
-}
-
-export function applyFpsScale(tex: TextureSet, scale: number) {
-  const s = Math.max(1, Math.min(2, scale));
-  for (const t of [tex.gunmetalHD.map, tex.polymerHD.map, tex.carbonHD.map, tex.knurlHD.map, tex.rockHD.map]) {
-    if (t) t.repeat.set(s, s);
-  }
-}
 
 export interface TextureSet {
   asphalt: THREE.MeshStandardMaterial;
@@ -101,22 +55,6 @@ export interface TextureSet {
   dirtGround: THREE.MeshStandardMaterial;
   roadLine: THREE.MeshStandardMaterial;
   waterTank: THREE.MeshStandardMaterial;
-  gunmetalHD: THREE.MeshStandardMaterial;
-  polymerHD: THREE.MeshStandardMaterial;
-  carbonHD: THREE.MeshStandardMaterial;
-  knurlHD: THREE.MeshStandardMaterial;
-  containerRed: THREE.MeshStandardMaterial;
-  containerBlue: THREE.MeshStandardMaterial;
-  containerOlive: THREE.MeshStandardMaterial;
-  containerYellow: THREE.MeshStandardMaterial;
-  rockHD: THREE.MeshStandardMaterial;
-  camoArctic: THREE.MeshStandardMaterial;
-  camoWoodland: THREE.MeshStandardMaterial;
-  sleeveMatColor?: THREE.Color;
-  weaponMetal: THREE.MeshStandardMaterial;
-  weaponPolymer: THREE.MeshStandardMaterial;
-  weaponFde: THREE.MeshStandardMaterial;
-  weaponAccent: THREE.MeshStandardMaterial;
   envMap: THREE.Texture | null;
 }
 
@@ -139,7 +77,7 @@ function createCanvas(w: number, h: number) {
 
 // Sobel filter on diffuse image to synthesize a tangent-space normal map
 function buildNormalMap(img: HTMLImageElement, strength: number): THREE.CanvasTexture {
-  const S = 256;
+  const S = 512;
   const { c, ctx } = createCanvas(S, S);
   ctx.drawImage(img, 0, 0, S, S);
   const src = ctx.getImageData(0, 0, S, S).data;
@@ -195,7 +133,7 @@ function buildRoughnessMap(img: HTMLImageElement, baseRough: number): THREE.Canv
   return tex;
 }
 
-function makeCamoTexture(colors: string[], scale = 22): THREE.CanvasTexture {
+export function makeCamoTexture(colors: string[], scale = 22): THREE.CanvasTexture {
   const { c, ctx } = createCanvas(256, 256);
   ctx.fillStyle = colors[0];
   ctx.fillRect(0, 0, 256, 256);
@@ -659,13 +597,33 @@ export function boxGeo(w: number, h: number, d: number, metersPerTile = 3): THRE
   return g;
 }
 
-export function createEnvironmentMap(renderer: THREE.WebGLRenderer): THREE.Texture {
+export interface EnvColors {
+  horizon: [number, number, number];
+  top: [number, number, number];
+  ground: [number, number, number];
+  sun: [number, number, number];
+  sunDir: [number, number, number];
+}
+
+export function applyEnvToMaterials(set: TextureSet, env: THREE.Texture) {
+  set.envMap = env;
+  for (const val of Object.values(set)) {
+    if (val instanceof THREE.MeshStandardMaterial) {
+      val.envMap = env;
+      val.needsUpdate = true;
+    }
+  }
+}
+
+export function createEnvironmentMap(renderer: THREE.WebGLRenderer, colors?: EnvColors): THREE.Texture {
+  const c = colors || { horizon: [1.25, 0.78, 0.42], top: [0.32, 0.46, 0.58], ground: [0.5, 0.36, 0.22], sun: [4, 2.8, 1.5], sunDir: [0.2, 0.22, -1] };
+  const v3 = (a: number[]) => new THREE.Vector3(a[0], a[1], a[2]);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   const geo = new THREE.SphereGeometry(50, 32, 16);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
-    uniforms: {},
+    uniforms: { uHorizon: { value: v3(c.horizon) }, uTop: { value: v3(c.top) }, uGround: { value: v3(c.ground) }, uSun: { value: v3(c.sun) }, uSunDir: { value: v3(c.sunDir).normalize() } },
     vertexShader: `
       varying vec3 vWorld;
       void main() {
@@ -675,14 +633,14 @@ export function createEnvironmentMap(renderer: THREE.WebGLRenderer): THREE.Textu
     `,
     fragmentShader: `
       varying vec3 vWorld;
+      uniform vec3 uHorizon; uniform vec3 uTop; uniform vec3 uGround; uniform vec3 uSun; uniform vec3 uSunDir;
       void main() {
         float h = vWorld.y;
-        vec3 sky = mix(vec3(1.25, 0.78, 0.42), vec3(0.32, 0.46, 0.58), smoothstep(0.0, 0.65, h));
-        vec3 ground = mix(vec3(0.22, 0.18, 0.14), vec3(0.55, 0.4, 0.25), smoothstep(-0.4, 0.05, h));
+        vec3 sky = mix(uHorizon, uTop, smoothstep(0.0, 0.65, h));
+        vec3 ground = mix(uGround * 0.45, uGround, smoothstep(-0.4, 0.05, h));
         vec3 col = h > 0.0 ? sky : ground;
-        vec3 sunDir = normalize(vec3(0.2, 0.22, -1.0));
-        float sun = pow(max(dot(normalize(vWorld), sunDir), 0.0), 80.0);
-        col += vec3(4.0, 2.8, 1.5) * sun;
+        float sun = pow(max(dot(normalize(vWorld), uSunDir), 0.0), 80.0);
+        col += uSun * sun;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -726,7 +684,7 @@ export async function loadTextureSet(renderer: THREE.WebGLRenderer, onProgress?:
       map.needsUpdate = true;
       map.colorSpace = THREE.SRGBColorSpace;
       map.wrapS = map.wrapT = THREE.MirroredRepeatWrapping;
-      try { map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); } catch { map.anisotropy = 1; }
+      map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
       normalMap = buildNormalMap(img, normalStrength);
       roughnessMap = buildRoughnessMap(img, roughBase);
     } else {
@@ -785,24 +743,6 @@ export async function loadTextureSet(renderer: THREE.WebGLRenderer, onProgress?:
   const corduraBlackTex = makeCorduraTexture('#24272b', '#1b1d20');
   const tireTex = makeTireTreadTexture();
 
-  const gunmetalTex = makeGunmetalHD();
-  const polymerTex = makePolymerHD();
-  const carbonTex = makeCarbonFiberHD();
-  const knurlTex = makeKnurlHD();
-  const rockTex = makeRockHD();
-
-  const gunmetalHD = hdStandard(gunmetalTex, { metalness: 0.88, baseRough: 0.36, bumpScale: 0.65, envMap });
-  const polymerHD = hdStandard(polymerTex, { metalness: 0.08, baseRough: 0.72, bumpScale: 0.95, envMap });
-  const carbonHD = hdStandard(carbonTex, { metalness: 0.55, baseRough: 0.34, bumpScale: 0.8, envMap });
-  const knurlHD = hdStandard(knurlTex, { metalness: 0.82, baseRough: 0.46, bumpScale: 1.15, envMap });
-
-  const makeContainerMat = (base: string, rust: string, label: string) => hdStandard(makeContainerHD(base, rust, label), { metalness: 0.45, baseRough: 0.62, bumpScale: 0.9, envMap });
-  const containerRed = makeContainerMat('#8c352a', '#5e2c1b', 'MAERSK • 482910');
-  const containerBlue = makeContainerMat('#264f6b', '#61351e', 'MSC  •  774102');
-  const containerOlive = makeContainerMat('#4d563b', '#5e3c22', 'US MIL • 07-A');
-  const containerYellow = makeContainerMat('#b88922', '#6c3f1c', 'CMA  •  119304');
-  const rockHD = hdStandard(rockTex, { metalness: 0.02, baseRough: 0.9, bumpScale: 1.3, envMap });
-
   const set: TextureSet = {
     asphalt,
     trimConcrete: new THREE.MeshStandardMaterial({ color: 0xb2a996, roughness: 0.9, metalness: 0.02 }),
@@ -854,22 +794,6 @@ export async function loadTextureSet(renderer: THREE.WebGLRenderer, onProgress?:
     dirtGround: new THREE.MeshStandardMaterial({ color: 0x8c7658, roughness: 1.0 }),
     roadLine: new THREE.MeshStandardMaterial({ color: 0xcfc6a8, roughness: 0.9, transparent: true, opacity: 0.55 }),
     waterTank: new THREE.MeshStandardMaterial({ color: 0xc9c4b8, roughness: 0.7 }),
-    gunmetalHD,
-    polymerHD,
-    carbonHD,
-    knurlHD,
-    containerRed,
-    containerBlue,
-    containerOlive,
-    containerYellow,
-    rockHD,
-    camoArctic: new THREE.MeshStandardMaterial({ map: makeCamoHD(['#d8dfe4', '#aab7c2', '#798a98', '#edf2f5'], false), roughness: 0.9 }),
-    camoWoodland: new THREE.MeshStandardMaterial({ map: makeCamoHD(['#4d5e3b', '#2e3c25', '#7b7450', '#232d1c'], false), roughness: 0.92 }),
-    sleeveMatColor: new THREE.Color(0x584f3b),
-    weaponMetal: new THREE.MeshStandardMaterial({ color: 0x1d2025, map: gunmetalTex, normalMap: normalFromTexture(gunmetalTex, 2.4), roughnessMap: roughFromTexture(gunmetalTex, 0.36), roughness: 1, metalness: 0.85, envMap, envMapIntensity: 1.2 }),
-    weaponPolymer: new THREE.MeshStandardMaterial({ color: 0x1d2025, map: polymerTex, normalMap: normalFromTexture(polymerTex, 3.2), roughness: 1, metalness: 0.12, bumpScale: 0.002 }),
-    weaponFde: new THREE.MeshStandardMaterial({ color: 0x8f7c5e, map: polymerTex, normalMap: normalFromTexture(polymerTex, 2.4), roughness: 1, metalness: 0.08, envMap, envMapIntensity: 0.55 }),
-    weaponAccent: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0b4866, emissiveIntensity: 0.5, roughness: 0.35, metalness: 0.65 }),
     envMap,
   };
 

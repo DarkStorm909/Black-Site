@@ -324,6 +324,7 @@ export class Enemy {
   private deathFallDir = -1;
   private hitFlash = 0;
   public lastDamagedByExplosion = false;
+  public stunTimer = 0;
 
   // AI state
   private hasLOS = false;
@@ -787,6 +788,22 @@ export class Enemy {
       return;
     }
 
+    // Stunned (flashbang): wobble in place, no firing / movement
+    if (this.stunTimer > 0) {
+      this.stunTimer -= dt;
+      this.burstLeft = 0;
+      this.sniperAiming = false;
+      this.laserMesh.visible = false;
+      this.headGroup.rotation.z = Math.sin(ctx.time * 15 + this.id) * 0.28;
+      this.headGroup.rotation.x = 0.25;
+      this.torso.rotation.x += (0.18 - this.torso.rotation.x) * Math.min(1, dt * 8);
+      this.legL.rotation.x *= 0.85; this.legR.rotation.x *= 0.85;
+      this.shinL.rotation.x *= 0.85; this.shinR.rotation.x *= 0.85;
+      this.attackCooldown = Math.max(this.attackCooldown, 0.8);
+      return;
+    }
+    this.headGroup.rotation.z = 0;
+
     // LOS check (staggered every ~0.12s)
     this.losTimer -= dt;
     const eyeY = this.pos.y + 1.58 * this.scaleFactor;
@@ -866,9 +883,9 @@ export class Enemy {
         const baseAng = Math.atan2(-toPlayerX, -toPlayerZ) + sideAngle;
         const radius = this.kind === 'rusher' ? 5 : 11;
         this.flankTarget.set(
-          Math.max(-47, Math.min(47, playerPos.x + Math.sin(baseAng) * radius)),
+          Math.max(-(world.bounds - 3), Math.min(world.bounds - 3, playerPos.x + Math.sin(baseAng) * radius)),
           0,
-          Math.max(-47, Math.min(47, playerPos.z + Math.cos(baseAng) * radius))
+          Math.max(-(world.bounds - 3), Math.min(world.bounds - 3, playerPos.z + Math.cos(baseAng) * radius))
         );
         this.hasFlank = true;
       }
@@ -1064,6 +1081,11 @@ export class Enemy {
       const target = this.sniperAimTarget.clone().add(new THREE.Vector3((Math.random() - 0.5) * jitter, (Math.random() - 0.5) * jitter, (Math.random() - 0.5) * jitter));
       ctx.onFire(this, muzzle2, target, ctx.enemyDamageMult * 2.6, false);
     }
+  }
+
+  public stun(seconds: number) {
+    if (!this.alive) return;
+    this.stunTimer = Math.max(this.stunTimer, this.kind === 'juggernaut' ? seconds * 0.5 : seconds);
   }
 
   public alertTo(pos: THREE.Vector3) {

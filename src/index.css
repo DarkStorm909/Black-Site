@@ -135,55 +135,15 @@ input[type='range']::-webkit-slider-thumb {
 .custom-scroll::-webkit-scrollbar-track { background: rgba(255,255,255,0.05); }
 .custom-scroll::-webkit-scrollbar-thumb { background: rgba(245,166,35,0.45); border-radius: 3px; }
 
-/* ---------- Mobile landscape mode ---------- */
-
-/* Safe-area insets so HUD clears notches / home indicators in landscape */
-.safe-pad {
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+@keyframes zoneIn {
+  0% { opacity: 0; transform: translate(-50%, -6px); letter-spacing: 0.5em; }
+  12% { opacity: 1; transform: translate(-50%, 0); letter-spacing: 0.2em; }
+  80% { opacity: 1; }
+  100% { opacity: 0.35; }
 }
+.zone-toast { animation: zoneIn 3.2s ease-out forwards; }
 
-/* Keep centered HUD elements truly centered when safe-area padding is applied */
-.safe-pad [class*="left-1/2"] {
-  margin-left: calc((env(safe-area-inset-right) - env(safe-area-inset-left)) / 2);
-}
-
-/* Menu content clears notches on touch devices */
-@media (pointer: coarse) {
-  .menu-safe {
-    padding-top: calc(1.5rem + env(safe-area-inset-top));
-    padding-right: calc(1.25rem + env(safe-area-inset-right));
-    padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
-    padding-left: calc(1.25rem + env(safe-area-inset-left));
-  }
-}
-
-/* Rotate-device hint animation (portrait phone -> landscape) */
-@keyframes rotateHint {
-  0%, 18% { transform: rotate(0deg); }
-  55%, 100% { transform: rotate(90deg); }
-}
-.rotate-hint-anim {
-  animation: rotateHint 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Landscape phones: compact two-column menu so everything fits without scrolling */
-@media (orientation: landscape) and (max-height: 540px) {
-  .menu-center-grid {
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-    align-items: start;
-    gap: 1rem;
-  }
-  .menu-center-grid > * {
-    grid-column: auto;
-  }
-  .menu-title {
-    font-size: 3rem;
-    line-height: 0.95;
-  }
-  .menu-desc {
-    display: none;
-  }
-  .menu-footer {
-    display: none;
-  }
+@keyframes rotatePhone {
+  0%, 15% { transform: rotate(0deg); }
+  55%, 100% { transform: rotate(-90deg); }
 }

@@ -1,6 +1,6 @@
 // Procedural AAA-style tactical sound engine using Web Audio API (no external audio files required)
 
-export type ShotSoundType = 'ar' | 'smg' | 'shotgun' | 'sniper' | 'enemy' | 'lmg' | 'dmr' | 'rpg';
+export type ShotSoundType = 'ar' | 'smg' | 'shotgun' | 'sniper' | 'enemy' | 'lmg' | 'pistol' | 'magnum' | 'dmr';
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -204,6 +204,22 @@ export class SoundEngine {
       this.noise(0.08, { type: 'lowpass', freq: 3800, freqEnd: 1100, gain: 0.62, rev: 0.55 });
       this.tone(180, 65, 0.075, 'sine', 0.55);
       this.noise(0.14, { type: 'lowpass', freq: 900, gain: 0.12, delay: 0.22 });
+    } else if (kind === 'pistol') {
+      this.noise(0.07, { type: 'lowpass', freq: 5200, freqEnd: 1300, gain: 0.55, rev: 0.45 });
+      this.noise(0.03, { type: 'highpass', freq: 2400, gain: 0.4 });
+      this.tone(210, 80, 0.06, 'sine', 0.42);
+      this.noise(0.12, { type: 'lowpass', freq: 900, gain: 0.1, delay: 0.17 });
+    } else if (kind === 'magnum') {
+      this.noise(0.22, { type: 'lowpass', freq: 5200, freqEnd: 500, gain: 1.0, rev: 1.0 });
+      this.noise(0.05, { type: 'highpass', freq: 2000, gain: 0.7 });
+      this.tone(135, 34, 0.24, 'sine', 0.95);
+      this.noise(0.3, { type: 'lowpass', freq: 900, gain: 0.3, delay: 0.24, rev: 0.7 });
+    } else if (kind === 'dmr') {
+      this.noise(0.18, { type: 'lowpass', freq: 5600, freqEnd: 700, gain: 0.95, rev: 1.1 });
+      this.noise(0.05, { type: 'highpass', freq: 2000, gain: 0.6 });
+      this.tone(150, 38, 0.2, 'sine', 0.9);
+      this.noise(0.3, { type: 'lowpass', freq: 1000, gain: 0.3, delay: 0.26, rev: 0.9 });
+      this.noise(0.4, { type: 'lowpass', freq: 650, gain: 0.18, delay: 0.55, rev: 0.8 });
     } else if (kind === 'shotgun') {
       this.noise(0.28, { type: 'lowpass', freq: 2900, freqEnd: 320, gain: 1.1, rev: 1.2 });
       this.noise(0.1, { type: 'bandpass', freq: 1500, q: 0.7, gain: 0.8 });
@@ -222,19 +238,6 @@ export class SoundEngine {
       // bolt cycle
       this.noise(0.04, { type: 'bandpass', freq: 3300, q: 6, gain: 0.28, delay: 0.55 });
       this.noise(0.06, { type: 'bandpass', freq: 2500, q: 6, gain: 0.3, delay: 0.68 });
-    } else if (kind === 'dmr') {
-      this.noise(0.18, { type: 'lowpass', freq: 4800, freqEnd: 650, gain: 0.98, rev: 1.1 });
-      this.noise(0.07, { type: 'bandpass', freq: 2100, q: 1.4, gain: 0.7, rev: 0.5 });
-      this.tone(138, 36, 0.17, 'sine', 0.9);
-      this.noise(0.3, { type: 'lowpass', freq: 1000, gain: 0.3, delay: 0.24, rev: 0.7 });
-      this.noise(0.36, { type: 'lowpass', freq: 680, gain: 0.18, delay: 0.5, rev: 0.6 });
-    } else if (kind === 'rpg') {
-      this.noise(0.85, { type: 'lowpass', freq: 2200, freqEnd: 180, gain: 1.4, attack: 0.004, rev: 1.8 });
-      this.tone(88, 24, 0.7, 'sine', 1.4);
-      this.noise(0.5, { type: 'highpass', freq: 2400, gain: 0.45, rev: 0.9 });
-      // Rocket motor whoosh trailing away
-      this.noise(1.4, { type: 'bandpass', freq: 950, freqEnd: 260, q: 0.9, gain: 0.55, delay: 0.12, rev: 1.2 });
-      this.tone(420, 95, 1.1, 'sawtooth', 0.07, 0.1);
     } else {
       // enemy rifle / LMG with distance attenuation & stereo position
       const cutoff = 3400 * lpDrop;
