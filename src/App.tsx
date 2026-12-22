@@ -272,27 +272,25 @@ export function App() {
     </div>
   );
 
-  if (phase === 'loading') {
-    return (
-      <div className="fixed inset-0 z-50 bg-black overflow-hidden">
-        <img src={menuArt} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55 scale-105" />
-        <div className="absolute inset-0 bg-gradient-to-t from-black via-black/50 to-black/30" />
-        <div className="relative z-10 h-full flex flex-col items-center justify-center px-6 text-center">
-          <div className="font-tech text-xs tracking-[0.45em] text-amber-400 mb-3">TACTICAL OPERATIONS SIMULATION</div>
-          <h1 className="font-display text-6xl sm:text-8xl font-extrabold tracking-[0.14em] text-white drop-shadow-[0_8px_32px_rgba(0,0,0,0.8)]">BLACKSITE</h1>
-          <div className="mt-1 text-sm sm:text-lg font-tech tracking-[0.35em] text-zinc-200/90">OPERATION IRON DUSK</div>
-          <div className="mt-10 w-72 sm:w-96 h-2 bg-white/10 rounded-full overflow-hidden border border-white/10">
-            <div className="h-full bg-gradient-to-r from-amber-600 to-amber-300 transition-all duration-200" style={{ width: `${Math.round(loadProgress * 100)}%` }} />
-          </div>
-          <div className="mt-3 text-xs font-mono-num text-amber-200/90 tracking-wider">{loadStep} {Math.round(loadProgress * 100)}%</div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="fixed inset-0 bg-black overflow-hidden select-none">
       <div ref={mountRef} className="absolute inset-0" />
+
+      {phase === 'loading' && (
+        <div className="absolute inset-0 z-50 bg-black overflow-hidden">
+          <img src={menuArt} alt="" className="absolute inset-0 w-full h-full object-cover opacity-55 scale-105" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/50 to-black/30" />
+          <div className="relative z-10 h-full flex flex-col items-center justify-center px-6 text-center">
+            <div className="font-tech text-xs tracking-[0.45em] text-amber-400 mb-3">TACTICAL OPERATIONS SIMULATION</div>
+            <h1 className="font-display text-6xl sm:text-8xl font-extrabold tracking-[0.14em] text-white drop-shadow-[0_8px_32px_rgba(0,0,0,0.8)]">BLACKSITE</h1>
+            <div className="mt-1 text-sm sm:text-lg font-tech tracking-[0.35em] text-zinc-200/90">OPERATION IRON DUSK</div>
+            <div className="mt-10 w-72 sm:w-96 h-2 bg-white/10 rounded-full overflow-hidden border border-white/10">
+              <div className="h-full bg-gradient-to-r from-amber-600 to-amber-300 transition-all duration-200" style={{ width: `${Math.round(loadProgress * 100)}%` }} />
+            </div>
+            <div className="mt-3 text-xs font-mono-num text-amber-200/90 tracking-wider">{loadStep} {Math.round(loadProgress * 100)}%</div>
+          </div>
+        </div>
+      )}
 
       {/* ======================= IN-GAME HUD ======================= */}
       {(phase === 'playing' || phase === 'paused') && hud && (
