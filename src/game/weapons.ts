@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { TextureSet } from './textures';
 import { WeaponId } from './types';
 import { Customization, DEFAULT_CUSTOM, FINISHES, GLOVES, RETICLES } from './content';
+import { AttachmentSpec } from './attachments';
+import type { BodyArmorConfig } from './armor';
 import { makeCamoTexture } from './textures';
 
 export interface WeaponModel {
@@ -388,7 +390,24 @@ function addFoldedFlipSight(parent: THREE.Object3D, z: number, y: number, isFron
   mesh(bx(0.005, 0.008, 0.022), accent, 0.009, 0.011, dir * 0.022, g);
 }
 
-function buildArmRig(supportGrip: THREE.Vector3, rightGrip: THREE.Vector3, camoTexture: THREE.Texture | null) {
+function buildArmRig(supportGrip: THREE.Vector3, rightGrip: THREE.Vector3, camoTexture: THREE.Texture | null, armor?: BodyArmorConfig) {
+  // Visible body-armor visuals (first-person: forearm plates)
+  const armorMat = new THREE.MeshStandardMaterial({ color: 0x2e332c, roughness: 0.5, metalness: 0.35, envMap: undefined });
+  const addForearmGuard = (arm: THREE.Group, start: THREE.Vector3, end: THREE.Vector3) => {
+    const dir = end.clone().sub(start);
+    const len = Math.max(0.04, dir.length() * 0.5);
+    const mid = start.clone().addScaledVector(dir, 0.62);
+    const guard = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.055, len, 12), armorMat);
+    guard.position.copy(mid);
+    guard.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    guard.castShadow = true;
+    arm.add(guard);
+    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.049, 0.0035, 6, 18), fdePolymer);
+    strap.position.copy(mid.clone().addScaledVector(dir, -len * 0.4));
+    strap.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize());
+    arm.add(strap);
+  };
+
   if (camoTexture && sleeveCamo.map !== camoTexture) {
     sleeveCamo.map = camoTexture;
     sleeveCamo.bumpMap = camoTexture;
@@ -509,10 +528,16 @@ function buildArmRig(supportGrip: THREE.Vector3, rightGrip: THREE.Vector3, camoT
   rCuff.quaternion.copy(rQuat);
   rightArm.add(rCuff);
 
+  // Arm-guard body armor visuals on both forearms
+  if (armor?.arms === 'guards') {
+    addForearmGuard(supportArm, lStart, lEnd);
+    addForearmGuard(rightArm, rStart, rEnd);
+  }
+
   return { supportArm, rightArm };
 }
 
-export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customization = DEFAULT_CUSTOM): WeaponModel {
+export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customization = DEFAULT_CUSTOM, attach?: AttachmentSpec): WeaponModel {
   const group = new THREE.Group();
   const fin = FINISHES.find((f) => f.id === cust.finish) || FINISHES[0];
   const glv = GLOVES.find((g) => g.id === cust.gloves) || GLOVES[0];
@@ -539,6 +564,7 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
   const bolt = new THREE.Group();
   const muzzle = new THREE.Object3D();
   const laserOrigin = new THREE.Object3D();
+  const baseOptics: THREE.Object3D[] = [];
   let supportGrip = new THREE.Vector3(0, -0.05, -0.24);
   const rightGrip = new THREE.Vector3(0, -0.088, 0.072);
   let sightPos = new THREE.Vector3(0, 0.075, -0.06);
@@ -549,6 +575,7 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
   // EOTech EXPS3 Sculpted Holographic Sight
   const addEotechHolo = (zPos: number, yPos: number) => {
     const holder = new THREE.Group();
+    baseOptics.push(holder);
     holder.position.set(0, yPos, zPos);
     group.add(holder);
 
@@ -572,11 +599,13 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
     reticlePlane.position.set(0, 0.032, 0);
     holder.add(reticlePlane);
     sightPos.set(0, yPos + 0.032, zPos);
+    return holder;
   };
 
   // Aimpoint Micro T-2 Tubular Red Dot on Skeletonized Riser (for MP7)
   const addAimpointMicro = (zPos: number, yPos: number) => {
     const holder = new THREE.Group();
+    baseOptics.push(holder);
     holder.position.set(0, yPos, zPos);
     group.add(holder);
 
@@ -607,11 +636,13 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
     reticlePlane.position.set(0, 0.027, 0);
     holder.add(reticlePlane);
     sightPos.set(0, yPos + 0.027, zPos);
+    return holder;
   };
 
   // Magnified prism scope for marksman rifles (hollow tube so the reticle stays visible in ADS)
   const addPrismScope = (zPos: number, yPos: number) => {
     const holder = new THREE.Group();
+    baseOptics.push(holder);
     holder.position.set(0, yPos, zPos);
     group.add(holder);
     const tubeY = 0.036;
@@ -636,6 +667,7 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
     rp.position.set(0, tubeY, 0.012);
     holder.add(rp);
     sightPos.set(0, yPos + tubeY, zPos);
+    return holder;
   };
 
   if (id === 'm4') {
@@ -1181,6 +1213,7 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
     const scope = new THREE.Group();
     scope.position.set(0, scopeY, -0.04);
     group.add(scope);
+    baseOptics.push(scope);
 
     // 34mm main tube + tapered objective bell + sunshade + ocular eyepiece
     mesh(cylZ(0.0175, 0.0175, 0.22, 24), dm, 0, 0, 0, scope);
@@ -1215,10 +1248,97 @@ export function buildWeaponModel(id: WeaponId, tex: TextureSet, cust: Customizat
     adsTargetZ = -0.26;
   }
 
+  // ===================== ATTACHMENTS =====================
+  // Additive visible attachment housing + attachment-driven physics anchors.
+  if (attach) {
+    const sightAnchor = sightPos.clone();
+
+    // ---- Sight override (hide built-in optic, mount replacement) ----
+    if (attach.sight && attach.sight !== 'default') {
+      baseOptics.forEach((o) => { o.visible = false; });
+      baseOptics.length = 0;
+      reticleMat = undefined;
+      const mount = (x: number, y: number, z: number) => { const g = new THREE.Group(); g.position.set(x, y, z); group.add(g); return g; };
+      const rearIron = (parent: THREE.Object3D) => { mesh(bx(0.006, 0.016, 0.008), dm, 0, 0.008, 0, parent); mesh(bx(0.002, 0.005, 0.008), fdePolymer, 0, 0.010, -0.005, parent); };
+      if (attach.sight === 'iron') {
+        const rear = mount(0, sightAnchor.y + 0.004, sightAnchor.z);
+        rearIron(rear);
+        const front = mount(0, sightAnchor.y + 0.004, muzzle.position.z + 0.055);
+        mesh(bx(0.005, 0.017, 0.008), dm, 0, 0.006, 0, front);
+        mesh(bx(0.002, 0.006, 0.007), new THREE.MeshBasicMaterial({ color: 0x3dff6a }), 0, 0.011, -0.004, front);
+      } else if (attach.sight === 'reddot') {
+        addAimpointMicro(sightAnchor.z, sightAnchor.y - 0.027);
+      } else if (attach.sight === 'holo') {
+        addEotechHolo(sightAnchor.z, sightAnchor.y - 0.032);
+      } else if (attach.sight === 'acog') {
+        const holder = mount(0, sightAnchor.y - 0.004, sightAnchor.z);
+        // Flat 2.5x prism body with side windows + lens
+        mesh(octaZ(0.040, 0.022, 0.082, 0.005, 0.004, 0.001), dm, 0, 0.011, 0, holder);
+        mesh(bx(0.042, 0.008, 0.024), m, 0, 0.011, 0.022, holder);
+        mesh(bx(0.042, 0.008, 0.024), m, 0, 0.011, -0.024, holder);
+        const lens = mesh(new THREE.CircleGeometry(0.0075, 18), new THREE.MeshPhysicalMaterial({ color: 0x9fd4e8, roughness: 0.05, metalness: 0.55, transparent: true, opacity: 0.35, emissive: 0x1d4e5f, emissiveIntensity: 0.4 }), 0, 0.016, -0.0385, holder);
+        lens.rotation.x = Math.PI / 2;
+        reticleMat = new THREE.MeshBasicMaterial({ map: dotT, transparent: true, depthWrite: false, blending: THREE.NormalBlending });
+        const rp = new THREE.Mesh(new THREE.PlaneGeometry(0.022, 0.022), reticleMat);
+        rp.position.set(0, 0.011, 0);
+        holder.add(rp);
+      } else if (attach.sight === 'scope') {
+        addPrismScope(sightAnchor.z, sightAnchor.y - 0.036);
+      }
+    }
+
+    // ---- Muzzle add-on ----
+    if (attach.muzzle && attach.muzzle !== 'default') {
+      const mz = muzzle.position.clone();
+      if (attach.muzzle === 'compensator') {
+        mesh(bx(0.036, 0.020, 0.052), dm, 0, 0, mz.z - 0.028, group);
+        for (const side of [-1, 1]) {
+          mesh(bx(0.002, 0.013, 0.032), p, side * 0.020, 0, mz.z - 0.024, group);
+        }
+        mesh(bx(0.040, 0.006, 0.014), m, 0, 0.012, mz.z - 0.028, group);
+        muzzle.position.z = mz.z - 0.052;
+      } else if (attach.muzzle === 'flashhider') {
+        mesh(cylZ(0.017, 0.0155, 0.05, 16), dm, 0, 0, mz.z - 0.025, group);
+        for (let i = 0; i < 3; i++) mesh(cylZ(0.0195, 0.0195, 0.0045, 16), m, 0, 0, mz.z - 0.012 - i * 0.014, group);
+        muzzle.position.z = mz.z - 0.05;
+      } else if (attach.muzzle === 'silencer') {
+        mesh(cylZ(0.020, 0.020, 0.17, 20), fdePolymer, 0, 0, mz.z - 0.085, group);
+        for (let i = 0; i < 5; i++) mesh(cylZ(0.0206, 0.0206, 0.005, 20), m, 0, 0, mz.z - 0.02 - i * 0.032, group);
+        mesh(cylZ(0.0205, 0.018, 0.016, 20), dm, 0, 0, mz.z - 0.172, group);
+        muzzle.position.z = mz.z - 0.172;
+      }
+    }
+
+    // ---- Underbarrel add-on ----
+    const underY = supportGrip.y + 0.018;
+    if (attach.underbarrel === 'foregrip') {
+      const grip2 = mesh(octaZ(0.024, 0.062, 0.034, 0.006, 0.005, 0.0015), fdePolymer, 0, underY - 0.02, supportGrip.z, group);
+      grip2.rotation.x = 0.22;
+    } else if (attach.underbarrel === 'rail') {
+      mesh(bx(0.018, 0.004, 0.096), dm, 0, underY, supportGrip.z, group);
+      mesh(bx(0.0045, 0.007, 0.096), m, -0.009, underY + 0.005, supportGrip.z, group);
+      mesh(bx(0.0045, 0.007, 0.096), m, 0.009, underY + 0.005, supportGrip.z, group);
+      for (let i = 0; i < 5; i++) mesh(bx(0.016, 0.004, 0.008), p, 0, underY + 0.001, supportGrip.z - 0.044 + i * 0.022, group);
+    } else if (attach.underbarrel === 'flashlight') {
+      const sg = supportGrip;
+      mesh(cylZ(0.012, 0.012, 0.078, 14), dm, 0, underY - 0.002, sg.z - 0.018, group);
+      mesh(cylZ(0.0142, 0.0125, 0.024, 14), m, 0, underY - 0.002, sg.z - 0.062, group);
+      mesh(new THREE.CircleGeometry(0.010, 12), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }), 0, underY - 0.002, sg.z - 0.077, group);
+    }
+
+    // ---- Barrel extension ----
+    if (attach.barrel === 'extended') {
+      const mz = muzzle.position.clone();
+      mesh(cylZ(0.011, 0.011, 0.15, 14), m, 0, 0, mz.z - 0.075, group);
+      mesh(cylZ(0.0125, 0.0125, 0.012, 14), dm, 0, 0, mz.z - 0.148, group);
+      muzzle.position.z = mz.z - 0.15;
+    }
+  }
+
   group.add(muzzle);
   group.add(laserOrigin);
 
-  const { supportArm, rightArm } = buildArmRig(supportGrip, rightGrip, operatorCamo);
+  const { supportArm, rightArm } = buildArmRig(supportGrip, rightGrip, operatorCamo, cust.armor);
   group.add(supportArm);
   group.add(rightArm);
 

@@ -4,7 +4,11 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { DEFAULT_SETTINGS, DIFFICULTIES, DifficultyId, GamePhase, GameSettings, getLevelInfo, HudSnapshot, KillFeedItem, MedalItem, UPGRADES, UpgradeId, WEAPONS } from './types';
+import { AfterimagePass } from 'three/examples/jsm/postprocessing/AfterimagePass.js';
+import { AttachmentSpec, applyAttachments, describeAttachments, defaultAttachments } from './attachments';
+import { DEFAULT_BODY_ARMOR, computeBodyArmor, bodyArmorLabel } from './armor';
+import { createDepthTarget, VisionPass } from './postfx';
+import { DEFAULT_SETTINGS, DIFFICULTIES, DifficultyId, GamePhase, GameSettings, getLevelInfo, HudSnapshot, KillFeedItem, MedalItem, UPGRADES, UpgradeId, WEAPONS, WeaponId, WeaponSpec } from './types';
 import { TextureSet, createSpriteTextures, boxGeo, createEnvironmentMap, applyEnvToMaterials } from './textures';
 import { buildWeaponModel, WeaponModel } from './weapons';
 import { buildMapWorld } from './maps';
@@ -175,7 +179,7 @@ function autoTouch(): boolean {
 export class GameEngine {
   private mapId: MapId = 'alrashid';
   private mode: GameMode = 'survival';
-  private loadout: Loadout = { slots: [...DEFAULT_LOADOUT.slots] as Loadout['slots'], perks: [...DEFAULT_LOADOUT.perks], gadget: DEFAULT_LOADOUT.gadget, lethal: DEFAULT_LOADOUT.lethal };
+  private loadout: Loadout = { slots: [...DEFAULT_LOADOUT.slots] as Loadout['slots'], perks: [...DEFAULT_LOADOUT.perks], gadget: DEFAULT_LOADOUT.gadget, lethal: DEFAULT_LOADOUT.lethal, attachments: DEFAULT_LOADOUT.attachments.map((a) => ({ ...a })) };
   private custom: Customization = { ...DEFAULT_CUSTOM };
   private slotWeapons: number[] = [0, 2, 9];
   private perkSet = new Set<PerkId>();
@@ -213,6 +217,11 @@ export class GameEngine {
   private weaponPass!: RenderPass;
   private bloomPass!: UnrealBloomPass;
   private gradePass!: ShaderPass;
+  private depthRT!: THREE.WebGLRenderTarget;
+  private visionPass!: VisionPass;
+  private motionPass!: AfterimagePass;
+  private activeAttachments: Record<number, AttachmentSpec> = {};
+  private bodyArmor = computeBodyArmor(DEFAULT_BODY_ARMOR);
 
   private world!: WorldData;
   private effects!: EffectsManager;
@@ -459,6 +468,20 @@ export class GameEngine {
     this.bloomPass.enabled = q !== 'low';
     this.composer.addPass(this.bloomPass);
 
+    // --- Motion blur (frame-image accumulation) ---
+    this.motionPass = new AfterimagePass(0.72);
+    this.motionPass.enabled = this.settings.motionBlur && q !== 'low';
+    this.composer.addPass(this.motionPass);
+
+    // --- Ray-traced soft shadows + DOF (screen-space full-screen pass on shared depth RT) ---
+    const cw = Math.max(2, Math.floor((this.container.clientWidth || window.innerWidth) * pr));
+    const ch = Math.max(2, Math.floor((this.container.clientHeight || window.innerHeight) * pr));
+    this.depthRT = createDepthTarget(cw, ch);
+    this.visionPass = new VisionPass(this.depthRT);
+    this.visionPass.enabled = (this.settings.rayTracing || this.settings.depthOfField) && q !== 'low';
+    this.visionPass.renderToScreen = false;
+    this.composer.addPass(this.visionPass);
+
     const outPass = new OutputPass();
     this.composer.addPass(outPass);
 
@@ -526,12 +549,13 @@ export class GameEngine {
     this.mode = cfg.mode;
     this.clearEnemies();
     this.clearTransientEntities();
-    this.loadout = { slots: [...cfg.loadout.slots] as Loadout['slots'], perks: [...cfg.loadout.perks].slice(0, 3), gadget: cfg.loadout.gadget, lethal: cfg.loadout.lethal };
+    const attachmentsChanged = JSON.stringify(cfg.loadout.attachments) !== JSON.stringify(this.loadout.attachments);
+    this.loadout = { slots: [...cfg.loadout.slots] as Loadout['slots'], perks: [...cfg.loadout.perks].slice(0, 3), gadget: cfg.loadout.gadget, lethal: cfg.loadout.lethal, attachments: (cfg.loadout.attachments ?? DEFAULT_LOADOUT.attachments).map((a) => ({ ...a })) };
     const customChanged = JSON.stringify(cfg.custom) !== JSON.stringify(this.custom);
     this.custom = { ...cfg.custom };
     const mapChanged = cfg.map !== this.mapId;
     if (mapChanged) this.loadMap(cfg.map);
-    if (mapChanged || customChanged) this.rebuildWeapons();
+    if (mapChanged || customChanged || attachmentsChanged) this.rebuildWeapons();
     this.perkSet = new Set(this.loadout.perks);
     this.xpGained = 0;
     this.xpCommitted = false;
@@ -553,10 +577,17 @@ export class GameEngine {
     this.shotsHit = 0;
     this.timeElapsed = 0;
     this.upgradeRanks = { damage: 0, mags: 0, reload: 0, armor: 0, speed: 0, grenades: 0 };
-    this.maxArmor = this.mode === 'hardcore' ? 25 : 50;
+    this.bodyArmor = computeBodyArmor(this.custom.armor);
+    const baseArmor = this.mode === 'hardcore' ? 25 : 50;
+    this.maxArmor = Math.min(200, baseArmor + this.bodyArmor.points);
     this.maxHealth = 100 + (this.perkSet.has('toughskin') ? 25 : 0);
     this.health = this.maxHealth;
     this.armor = this.maxArmor;
+    // compute per-weapon adjusted specs (attachments applied)
+    this.activeAttachments = {};
+    for (let i = 0; i < WEAPONS.length; i++) {
+      this.activeAttachments[i] = this.attachmentsForWeapon(WEAPONS[i].id);
+    }
     this.maxGrenades = this.lethalBase();
     this.grenadesCount = this.maxGrenades;
     this.airstrikeCharge = 0;
@@ -566,7 +597,7 @@ export class GameEngine {
     this.streakCount = 0;
 
     for (let i = 0; i < WEAPONS.length; i++) {
-      this.mag[i] = WEAPONS[i].magSize;
+      this.mag[i] = this.getMagSize(i);
       this.reserve[i] = WEAPONS[i].maxReserve;
     }
     if (this.mode === 'gungame') {
@@ -728,6 +759,11 @@ export class GameEngine {
     this.settings = { ...this.settings, ...patch };
     saveSettings(this.settings);
     sound.setVolume(this.settings.volume);
+    if (patch.motionBlur !== undefined && this.motionPass) this.motionPass.enabled = this.settings.motionBlur && this.settings.quality !== 'low';
+    if (patch.rayTracing !== undefined || patch.depthOfField !== undefined) {
+      const q = this.settings.quality;
+      if (this.visionPass) this.visionPass.enabled = (this.settings.rayTracing || this.settings.depthOfField) && q !== 'low';
+    }
 
     if (patch.touchMode !== undefined) {
       this.isTouch = patch.touchMode === 'on' || (patch.touchMode === 'auto' && autoTouch());
@@ -942,7 +978,7 @@ export class GameEngine {
   // ---------------- Private helpers ----------------
 
   private getMagSize(i: number): number {
-    return Math.round(WEAPONS[i].magSize * (1 + 0.25 * this.upgradeRanks.mags));
+    return Math.round(this.spec(i).magSize * (1 + 0.25 * this.upgradeRanks.mags));
   }
 
   private clearEnemies() {
@@ -1022,6 +1058,16 @@ export class GameEngine {
     this.renderer.setSize(w, h, false);
     this.composer.setPixelRatio(this.getPixelRatio());
     this.composer.setSize(w, h);
+    if (this.depthRT) {
+      // half-resolution depth texture; recreate on resize
+      const dw = Math.max(2, Math.floor(w * this.getPixelRatio() / 2));
+      const dh = Math.max(2, Math.floor(h * this.getPixelRatio() / 2));
+      if (this.depthRT.width !== dw || this.depthRT.height !== dh) {
+        this.depthRT.dispose();
+        this.depthRT = createDepthTarget(dw * 2, dh * 2);
+        this.visionPass.setDepthRT(this.depthRT);
+      }
+    }
     const scale = (h * this.getPixelRatio()) / (2 * Math.tan((60 * Math.PI / 180) / 2));
     this.effects?.setPointScale(scale);
   };
@@ -1195,6 +1241,34 @@ export class GameEngine {
     this.gradePass.uniforms.uFlash.value = Math.min(1, Math.max(this.flashScreen, this.stunFlash));
     this.gradePass.uniforms.uVignette.value = 0.3 + this.adsAmount * 0.14;
 
+    // ---- Motion blur (frame-image accumulation, adaptive to movement) ----
+    const speedNorm = Math.min(1, this.playerMoveSpeed / 7);
+    this.motionPass.enabled = !!(this.settings.motionBlur && this.settings.quality !== 'low' && this.phase === 'playing' && speedNorm > 0.04 && this.adsAmount < 0.25);
+    if (this.motionPass.enabled) {
+      this.motionPass.uniforms.damp.value = 0.45 + speedNorm * 0.35;
+    }
+
+    // ---- Ray-traced soft shadows + full depth-of-field (screen-space) ----
+    const rayOn = !!this.settings.rayTracing && this.settings.quality !== 'low';
+    const dofOn = !!this.settings.depthOfField && this.settings.quality !== 'low';
+    this.visionPass.enabled = rayOn || dofOn;
+    if (this.visionPass.enabled && this.depthRT) {
+      this.renderer.setRenderTarget(this.depthRT);
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+
+      const q = this.settings.quality;
+      this.visionPass.setNearFar(this.camera.near, this.camera.far);
+      const focus = this.adsAmount > 0.5 ? 14 : 28;
+      this.visionPass.setFocus(focus);
+      this.visionPass.setAperture(q === 'ultra' ? 0.0032 : q === 'high' ? 0.0022 : 0.0015);
+      this.visionPass.setMaxBlur(this.settings.depthOfField ? (q === 'ultra' ? 0.02 : 0.013) : 0.0001);
+      this.visionPass.setBlurScale(dofOn ? 1 : 0.0001);
+      this.visionPass.setAoStrength(rayOn ? (q === 'ultra' ? 0.95 : 0.8) : 0.0);
+      this.visionPass.setShadowStrength(rayOn ? (q === 'ultra' ? 0.9 : 0.7) : 0.0);
+      this.visionPass.setIntensity(rayOn || dofOn ? 1.0 : 0.0);
+    }
+
     this.composer.render(dt);
 
     // HUD sync (30Hz + immediate on events handled via emitHud)
@@ -1209,7 +1283,7 @@ export class GameEngine {
   };
 
   private isScopeOverlay(): boolean {
-    return !!WEAPONS[this.weaponIndex].scoped && this.adsAmount > 0.74 && this.phase === 'playing';
+    return !!this.spec(this.weaponIndex).scoped && this.adsAmount > 0.74 && this.phase === 'playing';
   }
 
   private setPositionToMenuCam() {
@@ -1310,11 +1384,12 @@ export class GameEngine {
       this.adsTarget = false;
     }
 
-    const spec = WEAPONS[this.weaponIndex];
+    const spec = this.spec(this.weaponIndex);
+    const armorMult = this.bodyArmor.movementMult;
     const speedUpgrade = (1 + 0.08 * this.upgradeRanks.speed) * (this.perkSet.has('marathon') ? 1.12 : 1) * (this.stimTimer > 0 ? 1.25 : 1);
-    let speed = 4.9 * spec.mobility * speedUpgrade;
-    if (this.isSprinting) speed = 7.4 * spec.mobility * speedUpgrade;
-    if (this.isCrouching) speed = 2.5 * speedUpgrade;
+    let speed = 4.9 * spec.mobility * speedUpgrade * armorMult;
+    if (this.isSprinting) speed = 7.4 * spec.mobility * speedUpgrade * armorMult;
+    if (this.isCrouching) speed = 2.5 * speedUpgrade * armorMult;
     if (this.adsAmount > 0.3) speed *= (spec.id === 'ax50' ? 0.42 : 0.6);
 
     const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
@@ -1472,12 +1547,12 @@ export class GameEngine {
 
     // ADS smoothing (cancel ADS while sprinting/reloading/switching)
     const wantAds = this.adsTarget && !this.reloading && this.switchTimer <= 0 && this.meleeTimer <= 0 && !this.isSprinting && this.throwAnim <= 0;
-    const adsSpeed = WEAPONS[this.weaponIndex].adsSpeed;
+    const adsSpeed = this.spec(this.weaponIndex).adsSpeed;
     this.adsAmount += ((wantAds ? 1 : 0) - this.adsAmount) * Math.min(1, dt * adsSpeed);
 
     // Automatic / held fire (touch auto-fires semi weapons on hold; mouse respects fireMode for SEMI)
     const activeFire = this.fireHeld || this.touchFireHeld;
-    const spec = WEAPONS[this.weaponIndex];
+    const spec = this.spec(this.weaponIndex);
     if (activeFire) {
       if (spec.fireMode === 'AUTO' || this.touchFireHeld) {
         this.tryFire(this.touchFireHeld);
@@ -1677,7 +1752,7 @@ export class GameEngine {
     if (this.phase !== 'playing') return;
     if (this.fireCooldown > 0 || this.reloading || this.switchTimer > 0 || this.meleeTimer > 0 || this.throwAnim > 0) return;
     const i = this.weaponIndex;
-    const spec = WEAPONS[i];
+    const spec = this.spec(i);
     if (this.mag[i] <= 0) {
       if (this.dryFireCd <= 0) {
         this.dryFireCd = 0.28;
@@ -2586,12 +2661,30 @@ export class GameEngine {
     this.zoneTimer = 0;
   }
 
+  private attachmentsForWeapon(id: WeaponId): AttachmentSpec {
+    for (let i = 0; i < this.loadout.slots.length; i++) {
+      if (this.loadout.slots[i] === id) {
+        return this.loadout.attachments?.[i] ?? defaultAttachments();
+      }
+    }
+    // gungame ladder weapon: inherit the primary slot's attachments
+    return this.loadout.attachments?.[0] ?? defaultAttachments();
+  }
+
+
+
+  private spec(i: number): WeaponSpec {
+    const att = this.activeAttachments[i];
+    return att ? applyAttachments(WEAPONS[i], att) : WEAPONS[i];
+  }
+
   private rebuildWeapons() {
     const tex = this.texRef;
     for (const m of this.weaponModels) this.viewRoot.remove(m.group);
     this.weaponModels = [];
     for (const spec of WEAPONS) {
-      const m = buildWeaponModel(spec.id, tex, this.custom);
+      const att = this.attachmentsForWeapon(spec.id);
+      const m = buildWeaponModel(spec.id, tex, this.custom, att);
       m.group.visible = false;
       this.viewRoot.add(m.group);
       this.weaponModels.push(m);
@@ -3247,7 +3340,7 @@ export class GameEngine {
       grenades: this.grenadesCount,
       maxGrenades: this.maxGrenades,
       isADS: this.adsTarget && this.adsAmount > 0.5,
-      scopeActive: this.isScopeOverlay() || (!!WEAPONS[i].scoped && this.adsAmount > 0.55),
+      scopeActive: this.isScopeOverlay() || (!!this.spec(i).scoped && this.adsAmount > 0.55),
       isCrouching: this.isCrouching,
       isSprinting: this.isSprinting,
       laserOn: this.laserOn,
@@ -3275,6 +3368,9 @@ export class GameEngine {
       modeName: GAME_MODES[this.mode].name,
       mapId: this.mapId,
       mapName: MAPS[this.mapId].name,
+      bodyArmorPoints: this.bodyArmor.points,
+      bodyArmorLabel: bodyArmorLabel(this.custom.armor),
+      attachmentLabel: describeAttachments(this.attachmentsForWeapon(WEAPONS[i].id)),
       zoneName: this.zoneName,
       zoneToastId: this.zoneToastId,
       slotWeapons: [...this.slotWeapons],
@@ -3309,7 +3405,7 @@ export class GameEngine {
   }
 
   public getCrosshairSpreadPx(): number {
-    const spec = WEAPONS[this.weaponIndex];
+    const spec = this.spec(this.weaponIndex);
     const spread = THREE.MathUtils.lerp(spec.spreadHip, spec.spreadAds, this.adsAmount) * (this.playerMoveSpeed > 2 ? 1.3 : 1);
     return 6 + spread * 1100;
   }

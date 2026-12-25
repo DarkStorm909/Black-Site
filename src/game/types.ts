@@ -399,6 +399,9 @@ export interface GameSettings {
   invertY: boolean;
   touchMode: 'auto' | 'on' | 'off';
   aimAssist: boolean;
+  motionBlur: boolean;
+  depthOfField: boolean;
+  rayTracing: boolean;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -410,6 +413,9 @@ export const DEFAULT_SETTINGS: GameSettings = {
   invertY: false,
   touchMode: 'auto',
   aimAssist: true,
+  motionBlur: true,
+  depthOfField: true,
+  rayTracing: true,
 };
 
 export type UpgradeId = 'damage' | 'mags' | 'reload' | 'armor' | 'speed' | 'grenades';
@@ -561,4 +567,8 @@ export interface HudSnapshot {
   mapOpen: boolean;
   callsign: string;
   stunFlash: number;
+  // --- body-armor / attachments ---
+  bodyArmorPoints: number;
+  bodyArmorLabel: string;
+  attachmentLabel: string;
 }

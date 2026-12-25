@@ -293,7 +293,12 @@ export function App() {
           {!hud.isTouch ? (
             <div className="absolute left-5 bottom-5 w-64">
               {/* Armor bar */}
-              <div className="mb-1.5 flex items-center gap-2">
+              <div className="mb-1 flex items-center gap-2">
+                <Shield size={15} className="text-sky-400 drop-shadow" />
+                <span className="text-[10px] font-tech tracking-wider text-sky-300 truncate max-w-[200px]">{hud.bodyArmorLabel}</span>
+                <span className="text-[10px] font-mono-num text-sky-300">+{hud.bodyArmorPoints}</span>
+              </div>
+              <div className="mb-1 flex items-center gap-2">
                 <Shield size={15} className="text-sky-400 drop-shadow" />
                 <div className="flex-1 flex gap-1 h-2">
                   {Array.from({ length: Math.max(1, Math.round(hud.maxArmor / 25)) }).map((_, i) => {
@@ -373,7 +378,8 @@ export function App() {
                     <span className="px-2 py-0.5 text-[10px] font-mono-num font-bold bg-white/10 text-white rounded-xs border border-white/15">{WEAPONS[hud.weaponIndex].fireMode}</span>
                   </div>
                 </div>
-                <div className="mt-1 flex items-end justify-between">
+                <div className="mt-1 text-[9px] font-tech tracking-wider text-zinc-400 truncate" title={hud.attachmentLabel}>{hud.attachmentLabel}</div>
+                <div className="mt-0.5 flex items-end justify-between">
                   <div className="font-mono-num leading-none whitespace-nowrap">
                     <span className={`text-4xl font-extrabold ${hud.weaponMag[hud.weaponIndex] <= 5 ? 'text-red-400' : 'text-white'}`}>{hud.weaponMag[hud.weaponIndex]}</span>
                     <span className="text-lg text-zinc-400 ml-1.5">/ {hud.weaponReserve[hud.weaponIndex]}</span>
@@ -885,6 +891,34 @@ export function App() {
                   ))}
                 </div>
                 <div className="mt-1 text-[11px] text-zinc-500">Choose ALWAYS ON to use the on-screen mobile joystick & buttons on desktop too.</div>
+              </div>
+
+              {/* Graphics pipeline */}
+              <div>
+                <div className="text-xs font-tech tracking-widest text-zinc-300 mb-2">VISUAL PIPELINE</div>
+                <div className="rounded-sm border border-white/10 bg-white/5 divide-y divide-white/10">
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <div>
+                      <div className="font-display text-sm font-bold tracking-wider text-white">MOTION BLUR</div>
+                      <div className="text-[11px] text-zinc-500">Frame-image accumulation; softens fast-motion frames.</div>
+                    </div>
+                    <button type="button" data-ui-btn="true" onClick={() => updateSetting('motionBlur', !settings.motionBlur)} className={`px-4 py-1.5 rounded-xs border font-display font-bold tracking-widest text-sm ${settings.motionBlur ? 'bg-amber-500 text-black border-amber-300' : 'bg-white/5 text-zinc-200 border-white/15'}`}>{settings.motionBlur ? 'ON' : 'OFF'}</button>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <div>
+                      <div className="font-display text-sm font-bold tracking-wider text-white">FULL DEPTH OF FIELD</div>
+                      <div className="text-[11px] text-zinc-500">Depth-aware bokeh blur focused on the target plane.</div>
+                    </div>
+                    <button type="button" data-ui-btn="true" onClick={() => updateSetting('depthOfField', !settings.depthOfField)} className={`px-4 py-1.5 rounded-xs border font-display font-bold tracking-widest text-sm ${settings.depthOfField ? 'bg-amber-500 text-black border-amber-300' : 'bg-white/5 text-zinc-200 border-white/15'}`}>{settings.depthOfField ? 'ON' : 'OFF'}</button>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <div>
+                      <div className="font-display text-sm font-bold tracking-wider text-white">RAY TRACING</div>
+                      <div className="text-[11px] text-zinc-500">Ray-marched ambient occlusion + screen-space soft shadows. Honest approximation (real-time RT not available in this browser engine).</div>
+                    </div>
+                    <button type="button" data-ui-btn="true" onClick={() => updateSetting('rayTracing', !settings.rayTracing)} className={`px-4 py-1.5 rounded-xs border font-display font-bold tracking-widest text-sm ${settings.rayTracing ? 'bg-amber-500 text-black border-amber-300' : 'bg-white/5 text-zinc-200 border-white/15'}`}>{settings.rayTracing ? 'ON' : 'OFF'}</button>
+                  </div>
+                </div>
               </div>
 
               {/* Toggles */}

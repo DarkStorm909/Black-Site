@@ -10,6 +10,8 @@ import {
 } from '../game/content';
 import type { StartConfig } from '../game/engine';
 import { FullscreenButton } from './FullscreenButton';
+import { defaultAttachments, SIGHTS, MUZZLES, UNDERRIFLES, BARRELS, allowedAttachments, describeAttachments, applyAttachments, type AttachmentId, type AttachmentSpec, type SightId, type MuzzleId, type UnderbarrelId, type BarrelId } from '../game/attachments';
+import { HELMETS, CHESTS, KNEES, ARMS, computeBodyArmor } from '../game/armor';
 import { sound } from '../game/audio';
 import menuArt from '../assets/menu-art.jpg';
 import harborArt from '../assets/map-harbor.jpg';
@@ -29,7 +31,7 @@ interface Profile {
 function loadProfile(): Profile {
   const base: Profile = {
     mode: 'survival', map: 'alrashid', difficulty: 'regular',
-    loadout: { slots: [...DEFAULT_LOADOUT.slots] as Loadout['slots'], perks: [...DEFAULT_LOADOUT.perks], gadget: DEFAULT_LOADOUT.gadget, lethal: DEFAULT_LOADOUT.lethal },
+    loadout: { slots: [...DEFAULT_LOADOUT.slots] as Loadout['slots'], perks: [...DEFAULT_LOADOUT.perks], gadget: DEFAULT_LOADOUT.gadget, lethal: DEFAULT_LOADOUT.lethal, attachments: DEFAULT_LOADOUT.attachments.map((a) => ({ ...a })) },
     custom: { ...DEFAULT_CUSTOM },
   };
   try {
@@ -45,6 +47,17 @@ function loadProfile(): Profile {
       if (Array.isArray(raw.loadout.perks)) base.loadout.perks = raw.loadout.perks.filter((p: string) => PERKS.some((d) => d.id === p)).slice(0, 3);
       if (GADGETS.some((g) => g.id === raw.loadout.gadget)) base.loadout.gadget = raw.loadout.gadget;
       if (LETHALS.some((l) => l.id === raw.loadout.lethal)) base.loadout.lethal = raw.loadout.lethal;
+      if (Array.isArray(raw.loadout.attachments) && raw.loadout.attachments.length === 3) {
+        base.loadout.attachments = raw.loadout.attachments.map((a: any, i: number) => {
+          const baseAtt = DEFAULT_LOADOUT.attachments[i] ?? defaultAttachments();
+          return {
+            sight: (typeof a?.sight === 'string' ? a.sight : baseAtt.sight) as any,
+            muzzle: (typeof a?.muzzle === 'string' ? a.muzzle : baseAtt.muzzle) as any,
+            underbarrel: (typeof a?.underbarrel === 'string' ? a.underbarrel : baseAtt.underbarrel) as any,
+            barrel: (typeof a?.barrel === 'string' ? a.barrel : baseAtt.barrel) as any,
+          };
+        });
+      }
     }
     if (raw.custom) base.custom = { ...base.custom, ...raw.custom, callsign: String(raw.custom.callsign || 'GHOST').slice(0, 12) };
   } catch { /* ignore corrupt profile */ }
@@ -172,6 +185,63 @@ export const MenuScreen: React.FC<Props> = ({ hud, muted, touchMode, totalXp, en
 
   const slotNames = ['PRIMARY', 'SECONDARY', 'SIDEARM'];
   const slotPool = WEAPONS.filter((w) => (slotTab === 2 ? !!w.sidearm : !w.sidearm));
+
+  const setAttachment = (slotIdx: number, slot: keyof AttachmentSpec, id: AttachmentId) => {
+    set('loadout', {
+      ...profile.loadout,
+      attachments: profile.loadout.attachments.map((a, i) => i === slotIdx ? { ...a, [slot]: id } : a),
+    });
+  };
+
+  const renderAttachments = (slotIdx: number) => {
+    const w = WEAPONS.find((x) => x.id === profile.loadout.slots[slotIdx]);
+    if (!w) return null;
+    const att = profile.loadout.attachments[slotIdx] ?? defaultAttachments();
+    const allowed = (slot: 'sight' | 'muzzle' | 'underbarrel' | 'barrel'): (AttachmentId | 'default')[] => {
+      const out: (AttachmentId | 'default')[] = ['default'];
+      const list = allowedAttachments(w, slot);
+      for (const id of list) out.push(id);
+      return out;
+    };
+    const specBase = WEAPONS.find((x) => x.id === w.id)!;
+    const adjusted = applyAttachments(specBase, att);
+    const renderGroup = (slot: 'sight' | 'muzzle' | 'underbarrel' | 'barrel', title: string) => (
+      <div className="mb-2.5">
+        <div className="text-[10px] font-tech tracking-widest text-zinc-400 mb-1">{title}</div>
+        <div className="flex flex-wrap gap-1.5">
+          {allowed(slot).map((id) => {
+            const sel = att[slot] === id;
+            const def = id === 'default' ? null : slot === 'sight' ? SIGHTS[id as SightId] : slot === 'muzzle' ? MUZZLES[id as MuzzleId] : slot === 'underbarrel' ? UNDERRIFLES[id as UnderbarrelId] : BARRELS[id as BarrelId];
+            return (
+              <button key={id} type="button" data-ui-btn="true" onClick={click(() => setAttachment(slotIdx, slot, id as AttachmentId))} className={`px-2 py-1.5 rounded-sm border text-left ${sel ? 'border-amber-400 bg-amber-500/15' : 'border-white/15 bg-black/50 hover:border-white/40'} ${!def && !sel ? 'opacity-50' : ''}`}>
+                <div className="text-[11px] font-display font-bold tracking-wider text-white">{def ? def.name : 'Factory'}</div>
+                {def && <div className="text-[9px] font-mono-num text-zinc-400 leading-tight max-w-[190px]">{def.desc}</div>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+    return (
+      <div className="rounded-sm border border-white/12 bg-black/40 p-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+          <div className="font-display text-sm font-bold tracking-wider text-white">{w.name} — <span className="text-zinc-400">{w.category}</span></div>
+          <div className="text-[10px] font-mono-num text-amber-300">DMG {adjusted.damage.toFixed(0)} • RNG {adjusted.range.toFixed(0)} • CTL {adjusted.stats.control}</div>
+        </div>
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-x-4">
+          <div>
+            {renderGroup('sight', 'SIGHT')}
+            {renderGroup('muzzle', 'MUZZLE')}
+          </div>
+          <div>
+            {renderGroup('underbarrel', 'UNDERBARREL')}
+            {renderGroup('barrel', 'BARREL')}
+          </div>
+        </div>
+        <div className="mt-2 text-[10px] font-tech tracking-wider text-zinc-500">{describeAttachments(att)}</div>
+      </div>
+    );
+  };
 
   return (
     <div className="absolute inset-0 z-40 overflow-y-auto custom-scroll">
@@ -323,6 +393,11 @@ export const MenuScreen: React.FC<Props> = ({ hud, muted, touchMode, totalXp, en
                 </div>
 
                 <div>
+                  <SectionTitle right={<span className="text-[11px] font-mono-num text-amber-300">{slotNames[slotTab]}</span>}>GUN ATTACHMENTS — {WEAPONS.find((w) => w.id === profile.loadout.slots[slotTab])?.shortName}</SectionTitle>
+                  {renderAttachments(slotTab)}
+                </div>
+
+                <div>
                   <SectionTitle right={<span className="text-[11px] font-mono-num text-amber-300">{profile.loadout.perks.length}/3 SELECTED</span>}>PERKS</SectionTitle>
                   <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
                     {PERKS.map((p) => {
@@ -425,6 +500,70 @@ export const MenuScreen: React.FC<Props> = ({ hud, muted, touchMode, totalXp, en
                     </div>
                   </div>
                 </div>
+                <div>
+                  <SectionTitle right={<span className="text-[11px] font-mono-num text-amber-300">{computeBodyArmor(profile.custom.armor).points} PTS • −{Math.round(computeBodyArmor(profile.custom.armor).movementPenalty * 100)}% MOBILITY</span>}>BODY ARMOR</SectionTitle>
+                  <div className="space-y-3">
+                    <div>
+                      <div className="text-[10px] font-tech tracking-widest text-zinc-400 mb-1.5">HELMET</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {HELMETS.map((h) => {
+                          const sel = profile.custom.armor.helmet === h.id;
+                          return (
+                            <button key={h.id} type="button" data-ui-btn="true" onClick={click(() => set('custom', { ...profile.custom, armor: { ...profile.custom.armor, helmet: h.id } }))} className={`px-2.5 py-1.5 rounded-sm border text-left ${sel ? 'border-amber-400 bg-amber-500/15' : 'border-white/15 bg-black/50 hover:border-white/40'}`}>
+                              <div className="text-xs font-display font-bold tracking-wider text-white">{h.name}</div>
+                              <div className="text-[9px] font-mono-num text-zinc-400">+{h.points} PTS • −{Math.round(h.penalty * 100)}%</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-tech tracking-widest text-zinc-400 mb-1.5">CHEST</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {CHESTS.map((c) => {
+                          const sel = profile.custom.armor.chest === c.id;
+                          return (
+                            <button key={c.id} type="button" data-ui-btn="true" onClick={click(() => set('custom', { ...profile.custom, armor: { ...profile.custom.armor, chest: c.id } }))} className={`px-2.5 py-1.5 rounded-sm border text-left ${sel ? 'border-amber-400 bg-amber-500/15' : 'border-white/15 bg-black/50 hover:border-white/40'}`}>
+                              <div className="text-xs font-display font-bold tracking-wider text-white">{c.name}</div>
+                              <div className="text-[9px] font-mono-num text-zinc-400">+{c.points} PTS • −{Math.round(c.penalty * 100)}%</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="text-[10px] font-tech tracking-widest text-zinc-400 mb-1.5">KNEES</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {KNEES.map((k) => {
+                            const sel = profile.custom.armor.knees === k.id;
+                            return (
+                              <button key={k.id} type="button" data-ui-btn="true" onClick={click(() => set('custom', { ...profile.custom, armor: { ...profile.custom.armor, knees: k.id } }))} className={`px-2.5 py-1.5 rounded-sm border text-left ${sel ? 'border-amber-400 bg-amber-500/15' : 'border-white/15 bg-black/50 hover:border-white/40'}`}>
+                                <div className="text-xs font-display font-bold tracking-wider text-white">{k.name}</div>
+                                <div className="text-[9px] font-mono-num text-zinc-400">+{k.points} PTS • −{Math.round(k.penalty * 100)}%</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-tech tracking-widest text-zinc-400 mb-1.5">ARMS</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {ARMS.map((a) => {
+                            const sel = profile.custom.armor.arms === a.id;
+                            return (
+                              <button key={a.id} type="button" data-ui-btn="true" onClick={click(() => set('custom', { ...profile.custom, armor: { ...profile.custom.armor, arms: a.id } }))} className={`px-2.5 py-1.5 rounded-sm border text-left ${sel ? 'border-amber-400 bg-amber-500/15' : 'border-white/15 bg-black/50 hover:border-white/40'}`}>
+                                <div className="text-xs font-display font-bold tracking-wider text-white">{a.name}</div>
+                                <div className="text-[9px] font-mono-num text-zinc-400">+{a.points} PTS • −{Math.round(a.penalty * 100)}%</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div>
                   <SectionTitle>WEAPON FINISH <span className="text-zinc-500">(applies to every weapon)</span></SectionTitle>
                   <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">

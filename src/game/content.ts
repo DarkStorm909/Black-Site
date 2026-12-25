@@ -1,4 +1,6 @@
 import { WeaponId } from './types';
+import { BodyArmorConfig, DEFAULT_BODY_ARMOR } from './armor';
+import { AttachmentSpec, defaultAttachments } from './attachments';
 
 // ---------------------------------------------------------------- GAME MODES
 export type GameMode = 'survival' | 'blitz' | 'gungame' | 'hardcore';
@@ -180,9 +182,10 @@ export interface Customization {
   gloves: GloveId;
   finish: FinishId;
   reticle: ReticleId;
+  armor: BodyArmorConfig;
 }
 
-export const DEFAULT_CUSTOM: Customization = { callsign: 'GHOST', camo: 'desert', gloves: 'black', finish: 'tactical', reticle: 'red' };
+export const DEFAULT_CUSTOM: Customization = { callsign: 'GHOST', camo: 'desert', gloves: 'black', finish: 'tactical', reticle: 'red', armor: { ...DEFAULT_BODY_ARMOR } };
 
 export const CAMOS: { id: CamoId; name: string; swatch: string[] }[] = [
   { id: 'desert', name: 'Desert MultiCam', swatch: ['#a49371', '#7b6b4c', '#584c35'] },
@@ -235,13 +238,23 @@ export interface Loadout {
   perks: PerkId[];
   gadget: GadgetId;
   lethal: LethalId;
+  attachments: AttachmentSpec[]; // per-slot
+}
+
+function defaultAttachmentsForSlots(slots: [WeaponId, WeaponId, WeaponId]): AttachmentSpec[] {
+  return slots.map(() => defaultAttachments());
+}
+
+function makeDefaultLoadoutSlots(): [WeaponId, WeaponId, WeaponId] {
+  return ['m4', 'm870', 'glock'];
 }
 
 export const DEFAULT_LOADOUT: Loadout = {
-  slots: ['m4', 'm870', 'glock'],
+  slots: makeDefaultLoadoutSlots(),
   perks: ['marathon', 'quickhands', 'scavenger'],
   gadget: 'uav',
   lethal: 'frag',
+  attachments: defaultAttachmentsForSlots(makeDefaultLoadoutSlots()),
 };
 
 // ---------------------------------------------------------------- RANKS
