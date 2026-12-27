@@ -19,7 +19,9 @@ Deploy into 3 vast combat zones — the Al-Rashid district at sunset, a storm-ba
 - **Vehicles** — enemy and friendly vehicles in select modes
 - **Procedural audio engine** — Web Audio synthesized gunfire, impacts, explosions, and UI sounds (no audio files needed)
 - **Full HUD** — sector radar, compass, kill feed, hitmarkers, medals, health/armor bars, gadget quick-bar, airstrike streaks
-- **Touch controls** — floating joystick, look-drag, fire/ADS/jump/reload/crouch/grenade/melee/airstrike buttons, weapon pills for mobile play
+- **Touch controls** — floating joystick, look-drag, hold FIRE to aim-drag while shooting, a second ADS/fire trigger, jump/reload/crouch/grenade/melee/airstrike buttons, weapon pills for mobile play
+- **Dynamic crosshair** — reticle grows while you move (and at high recoil), settles when stationary, tightens when crouched, with a slow-rotating tactical outer ring
+- **Adaptive performance** — auto resolution scaling (frame-rate protection) plus tighter pixel-ratio caps, half-res depth-of-field/ray-marched AO pipeline
 - **Mobile landscape mode** — fullscreen + landscape lock on deploy, rotate-device prompt, safe-area insets for notched phones
 - **Fullscreen mode** — toggle button in the menu/pause screen
 - **Settings** — sensitivity, FOV, quality presets, volume, invert Y, touch-mode, landscape lock
