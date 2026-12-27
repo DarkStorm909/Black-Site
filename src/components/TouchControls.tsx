@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Crosshair, RotateCcw, ArrowUp, ChevronDown, Bomb, Swords, Plane, Zap, Sun, Syringe, Radar, Map as MapIcon } from 'lucide-react';
+import { Crosshair, RotateCcw, ArrowUp, ChevronDown, Bomb, Swords, Plane, Zap, Sun, Syringe, Radar, Map as MapIcon, Target } from 'lucide-react';
 import { GameEngine } from '../game/engine';
 import { HudSnapshot, WEAPONS } from '../game/types';
 
@@ -14,6 +14,8 @@ export const TouchControls: React.FC<Props> = ({ engine, hud }) => {
   const joyOriginRef = useRef({ x: 0, y: 0 });
   const lookIdRef = useRef<number | null>(null);
   const lookLastRef = useRef({ x: 0, y: 0 });
+  const fireIdRef = useRef<number | null>(null);
+  const fireLastRef = useRef({ x: 0, y: 0 });
 
   const [joyActive, setJoyActive] = useState(false);
   const [joyCenter, setJoyCenter] = useState<{ x: number; y: number }>(() => ({
@@ -107,6 +109,7 @@ export const TouchControls: React.FC<Props> = ({ engine, hud }) => {
       window.removeEventListener('touchcancel', onTouchEnd);
       engine.setTouchMove(0, 0, false);
       engine.setFireHeld(false, true);
+      engine.secondFireRelease();
       engine.setAdsTarget(false);
     };
   }, [engine]);
@@ -175,14 +178,75 @@ export const TouchControls: React.FC<Props> = ({ engine, hud }) => {
         <div className="absolute -bottom-5 left-1/2 -translate-x-1/2 text-[10px] font-bold tracking-widest text-white/60">MOVE / SPRINT</div>
       </div>
 
-      {/* FIRE button */}
+      {/* FIRE button — hold to fire; drag while held to move aim */}
       <div
+        data-ui-btn="true"
         className={`${sizeClass} ${hud.isADS ? 'border-amber-300/70' : ''}`}
-        style={{ position: 'absolute', right: 22, bottom: 26, width: 88, height: 88 }}
-        {...bindBtn(() => engine.touchFirePress(), () => engine.setFireHeld(false, true))}
+        style={{
+          position: 'absolute', right: 22, bottom: 26, width: 88, height: 88,
+          border: '2px solid rgba(251, 191, 36, 0.5)',
+          background: 'radial-gradient(circle at 50% 30%, rgba(88, 44, 12, 0.6), rgba(26, 13, 3, 0.65))',
+          boxShadow: '0 4px 18px rgba(0,0,0,0.45), inset 0 2px 8px rgba(255,196,100,0.18)',
+        }}
+        onTouchStart={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const t = e.changedTouches[0];
+          fireIdRef.current = t.identifier;
+          fireLastRef.current = { x: t.clientX, y: t.clientY };
+          engine.touchFirePress();
+        }}
+        onTouchMove={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const t = Array.from(e.changedTouches).find((tt) => tt.identifier === fireIdRef.current);
+          if (!t) return;
+          const dx = t.clientX - fireLastRef.current.x;
+          const dy = t.clientY - fireLastRef.current.y;
+          fireLastRef.current = { x: t.clientX, y: t.clientY };
+          if (dx !== 0 || dy !== 0) engine.addLook(dx * 1.5, dy * 1.5, true);
+        }}
+        onTouchEnd={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          fireIdRef.current = null;
+          engine.setFireHeld(false, true);
+        }}
+        onTouchCancel={() => {
+          fireIdRef.current = null;
+          engine.setFireHeld(false, true);
+        }}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          engine.touchFirePress();
+        }}
+        onMouseUp={(e) => {
+          e.stopPropagation();
+          engine.setFireHeld(false, true);
+        }}
       >
         <Crosshair size={38} strokeWidth={2.2} className="text-white" />
         <span className="absolute bottom-2 text-[10px] font-bold tracking-widest text-white/80">FIRE</span>
+      </div>
+
+      {/* SECOND FIRE button — hold to aim down sights and fire */}
+      <div
+        className="touch-btn"
+        style={{
+          position: 'absolute',
+          right: 138,
+          bottom: 162,
+          width: 56,
+          height: 56,
+          border: '1.5px solid rgba(251, 191, 36, 0.75)',
+          background: 'radial-gradient(circle at 50% 40%, rgba(70, 44, 12, 0.65), rgba(24, 14, 4, 0.7))',
+          boxShadow: '0 4px 16px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,196,100,0.25)',
+        }}
+        {...bindBtn(() => engine.secondFirePress(), () => engine.secondFireRelease())}
+      >
+        <Target size={24} strokeWidth={2.3} className="text-amber-300" />
+        <span className="absolute bottom-1 text-[8px] font-bold tracking-wider text-amber-200/90">TRG</span>
       </div>
 
       {/* ADS button (toggle) */}

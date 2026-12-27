@@ -92,6 +92,7 @@ const GradeShader = {
     uHurt: { value: 0 },
     uFlash: { value: 0 },
     uVignette: { value: 0.3 },
+    uSpeed: { value: 0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -106,6 +107,7 @@ const GradeShader = {
     uniform float uHurt;
     uniform float uFlash;
     uniform float uVignette;
+    uniform float uSpeed;
     varying vec2 vUv;
 
     float rand(vec2 co) {
@@ -117,8 +119,8 @@ const GradeShader = {
       vec2 center = uv - 0.5;
       float r2 = dot(center, center);
 
-      // Subtle edge chromatic aberration (stronger when hurt)
-      float ca = (0.0012 + uHurt * 0.006) * r2 * 4.0;
+      // Subtle edge chromatic aberration (stronger when hurt / sprinting)
+      float ca = (0.0012 + uHurt * 0.006 + uSpeed * 0.006) * r2 * 4.0;
       vec3 col;
       col.r = texture2D(tDiffuse, uv + center * ca).r;
       col.g = texture2D(tDiffuse, uv).g;
@@ -126,8 +128,13 @@ const GradeShader = {
 
       // Cinematic warm/cool grade & slight desaturation
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(lum), col, 0.9);
-      col *= vec3(1.03, 1.0, 0.96);
+      col = mix(vec3(lum), col, 1.06);
+      // cool shadows, warm highlights
+      vec3 shadowTint = vec3(0.88, 0.95, 1.12);
+      vec3 highTint = vec3(1.06, 1.0, 0.88);
+      float lumT = clamp((lum - 0.1) / 0.6, 0.0, 1.0);
+      col *= mix(shadowTint, highTint, smoothstep(0.15, 0.85, lumT));
+      col *= vec3(1.04, 1.01, 0.95);
 
       // Vignette
       float vig = smoothstep(0.85, 0.18, r2 * 2.2);
@@ -291,6 +298,12 @@ export class GameEngine {
   private rightMouseHeld = false;
   private fireHeld = false;
   private touchFireHeld = false;
+  private secondFireHeld = false;
+  // Adaptive resolution (frame-rate protection)
+  private resolutionScale = 1;
+  private frameAvg = 1 / 60;
+  private perfTimer = 0;
+  private crosshairSpread = 6;
   private semiTriggerReady = true;
   private recoilPool = 0;
   private lastShotAt = -10;
@@ -386,7 +399,7 @@ export class GameEngine {
 
     const q = this.settings.quality;
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
-    this.renderer.setPixelRatio(this.getPixelRatio());
+    this.renderer.setPixelRatio(this.getBasePixelRatio());
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
@@ -497,12 +510,29 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
-  private getPixelRatio(): number {
+  private getBasePixelRatio(): number {
     const dpr = window.devicePixelRatio || 1;
-    if (this.settings.quality === 'ultra') return Math.min(dpr, 2);
-    if (this.settings.quality === 'high') return Math.min(dpr, 1.6);
-    if (this.settings.quality === 'medium') return Math.min(dpr, 1.2);
+    if (this.settings.quality === 'ultra') return Math.min(dpr, 1.75);
+    if (this.settings.quality === 'high') return Math.min(dpr, 1.4);
+    if (this.settings.quality === 'medium') return Math.min(dpr, 1.1);
     return 1;
+  }
+
+  // Effective pixel ratio = capped base x adaptive scale (auto-tuned to keep stable frame rate)
+  private getPixelRatio(): number {
+    return this.getBasePixelRatio() * this.resolutionScale;
+  }
+
+  private applyPixelRatio() {
+    const pr = this.getPixelRatio();
+    this.renderer.setPixelRatio(pr);
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
   }
 
   private aspect(): number {
@@ -712,6 +742,7 @@ export class GameEngine {
     if (this.phase !== 'playing') return;
     this.fireHeld = false;
     this.touchFireHeld = false;
+    this.secondFireHeld = false;
     this.rightMouseHeld = false;
     this.keys.clear();
     this.touchMoveX = 0;
@@ -770,7 +801,8 @@ export class GameEngine {
     }
     if (prevQ !== this.settings.quality && this.world) {
       const q = this.settings.quality;
-      this.renderer.setPixelRatio(this.getPixelRatio());
+      this.resolutionScale = 1;
+      this.applyPixelRatio();
       this.renderer.shadowMap.enabled = q !== 'low';
       this.world.sunLight.castShadow = q !== 'low';
       const smSize = q === 'ultra' ? 4096 : q === 'high' ? 2048 : 1024;
@@ -834,6 +866,20 @@ export class GameEngine {
     this.touchFireHeld = true;
     this.semiTriggerReady = true;
     this.tryFire(true);
+  }
+
+  // Secondary trigger: hold to aim down sights and fire that way (semi-respecting).
+  public secondFirePress() {
+    sound.init();
+    this.semiTriggerReady = true;
+    this.secondFireHeld = true;
+    this.adsTarget = true;
+    this.tryFire(true);
+  }
+
+  public secondFireRelease() {
+    this.secondFireHeld = false;
+    this.adsTarget = false;
   }
 
   public setAdsTarget(target: boolean) {
@@ -1055,9 +1101,7 @@ export class GameEngine {
     this.camera.updateProjectionMatrix();
     this.wCamera.aspect = w / h;
     this.wCamera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
-    this.composer.setPixelRatio(this.getPixelRatio());
-    this.composer.setSize(w, h);
+    this.applyPixelRatio();
     if (this.depthRT) {
       // half-resolution depth texture; recreate on resize
       const dw = Math.max(2, Math.floor(w * this.getPixelRatio() / 2));
@@ -1208,6 +1252,20 @@ export class GameEngine {
     this.lastTime = now;
     this.clockTime += dt;
 
+    // --- Adaptive resolution: keep a stable frame rate under load ---
+    this.frameAvg += (dt - this.frameAvg) * 0.05;
+    this.perfTimer += dt;
+    if (this.perfTimer >= 0.8) {
+      this.perfTimer = 0;
+      if (this.frameAvg > 0.038 && this.resolutionScale > 0.6) {
+        this.resolutionScale = Math.max(0.6, this.resolutionScale * 0.9);
+        this.applyPixelRatio();
+      } else if (this.frameAvg < 0.021 && this.resolutionScale < 1) {
+        this.resolutionScale = Math.min(1, this.resolutionScale + 0.07);
+        this.applyPixelRatio();
+      }
+    }
+
     if (this.phase === 'menu') {
       this.updateMenuScene(dt);
     } else if (this.phase === 'playing') {
@@ -1239,10 +1297,11 @@ export class GameEngine {
     const lowHp = this.health < 40 && this.phase === 'playing' ? (0.25 + Math.sin(this.clockTime * 6) * 0.12) * (1 - this.health / 40) : 0;
     this.gradePass.uniforms.uHurt.value = Math.min(1, this.hurtFlash + lowHp);
     this.gradePass.uniforms.uFlash.value = Math.min(1, Math.max(this.flashScreen, this.stunFlash));
-    this.gradePass.uniforms.uVignette.value = 0.3 + this.adsAmount * 0.14;
+    const speedNorm = Math.min(1, this.playerMoveSpeed / 7);
+    this.gradePass.uniforms.uVignette.value = 0.28 + this.adsAmount * 0.12 + speedNorm * 0.1;
+    this.gradePass.uniforms.uSpeed.value = speedNorm;
 
     // ---- Motion blur (frame-image accumulation, adaptive to movement) ----
-    const speedNorm = Math.min(1, this.playerMoveSpeed / 7);
     this.motionPass.enabled = !!(this.settings.motionBlur && this.settings.quality !== 'low' && this.phase === 'playing' && speedNorm > 0.04 && this.adsAmount < 0.25);
     if (this.motionPass.enabled) {
       this.motionPass.uniforms.damp.value = 0.45 + speedNorm * 0.35;
@@ -1483,6 +1542,7 @@ export class GameEngine {
       this.camera.updateProjectionMatrix();
     }
 
+    this.updateCrosshairSpread(dt);
     this.updateWorldAmbient(dt, this.camera.position);
     sound.update(dt, this.enemies.some((e) => e.alive));
   }
@@ -1551,9 +1611,16 @@ export class GameEngine {
     this.adsAmount += ((wantAds ? 1 : 0) - this.adsAmount) * Math.min(1, dt * adsSpeed);
 
     // Automatic / held fire (touch auto-fires semi weapons on hold; mouse respects fireMode for SEMI)
-    const activeFire = this.fireHeld || this.touchFireHeld;
+    const activeFire = this.fireHeld || this.touchFireHeld || this.secondFireHeld;
     const spec = this.spec(this.weaponIndex);
-    if (activeFire) {
+    if (this.secondFireHeld) {
+      // ADS-style trigger: semi-respecting (AUTO weapons still stream)
+      if (spec.fireMode === 'AUTO') this.tryFire(false);
+      else if (this.semiTriggerReady) {
+        this.tryFire(false);
+        this.semiTriggerReady = false;
+      }
+    } else if (activeFire) {
       if (spec.fireMode === 'AUTO' || this.touchFireHeld) {
         this.tryFire(this.touchFireHeld);
       } else if (this.semiTriggerReady) {
@@ -2316,6 +2383,7 @@ export class GameEngine {
     this.adsTarget = false;
     this.fireHeld = false;
     this.touchFireHeld = false;
+    this.secondFireHeld = false;
     this.keys.clear();
     this.pendingBombs.forEach((b) => { if (b.ring) b.ring.visible = false; });
     this.pendingBombs = [];
@@ -2367,6 +2435,7 @@ export class GameEngine {
     setTimeout(() => { this.suppressPointerPause = false; }, 150);
     this.fireHeld = false;
     this.touchFireHeld = false;
+    this.secondFireHeld = false;
     this.adsTarget = false;
     this.keys.clear();
     if (this.score > this.highScore) {
@@ -3363,7 +3432,7 @@ export class GameEngine {
       newRecord: this.newRecord,
       isTouch: this.isTouch,
       pointerLocked: document.pointerLockElement === this.renderer.domElement,
-      crosshairSpread: this.getCrosshairSpreadPx(),
+      crosshairSpread: this.crosshairSpread,
       mode: this.mode,
       modeName: GAME_MODES[this.mode].name,
       mapId: this.mapId,
@@ -3406,8 +3475,17 @@ export class GameEngine {
 
   public getCrosshairSpreadPx(): number {
     const spec = this.spec(this.weaponIndex);
-    const spread = THREE.MathUtils.lerp(spec.spreadHip, spec.spreadAds, this.adsAmount) * (this.playerMoveSpeed > 2 ? 1.3 : 1);
-    return 6 + spread * 1100;
+    const moveFactor = this.playerMoveSpeed > 2 ? 1.3 : 1;
+    const spread = THREE.MathUtils.lerp(spec.spreadHip, spec.spreadAds, this.adsAmount) * moveFactor;
+    // Movement expands the reticle; crouching tightens it; recoil kick bounces it out
+    const movePx = Math.min(34, this.playerMoveSpeed * 5.4) * (1 - this.adsAmount * 0.6);
+    const crouchFactor = this.isCrouching ? 0.7 : 1;
+    return (6 + spread * 1100 + this.kickZ * 55) * crouchFactor + movePx;
+  }
+
+  private updateCrosshairSpread(dt: number) {
+    const target = this.getCrosshairSpreadPx();
+    this.crosshairSpread += (target - this.crosshairSpread) * Math.min(1, dt * 7);
   }
 }
 

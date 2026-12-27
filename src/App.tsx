@@ -422,32 +422,69 @@ export function App() {
             </div>
           )}
 
-          {/* Dynamic Crosshair */}
+          {/* Dynamic Crosshair — grows while moving, settles when stationary */}
           {!hud.scopeActive && !hud.hardcore && (
-            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none" style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.85))' }}>
               {hud.isADS ? (
-                <div className="w-1 h-1 rounded-full bg-white/60" />
+                <div className="relative">
+                  <div className="w-[3px] h-[3px] rounded-full mx-auto" style={{ background: '#fcd34d', boxShadow: '0 0 6px rgba(252,211,77,0.9)' }} />
+                  <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/35" style={{ width: 16, height: 16 }} />
+                  <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-[1.5px] w-[16px] bg-white/50" />
+                  <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[1.5px] h-[16px] bg-white/50" />
+                </div>
               ) : (
-                <>
+                <div className="relative" style={{ width: 0, height: 0 }}>
+                  {/* center dot */}
+                  <div className="absolute rounded-full" style={{ left: -2.25, top: -2.25, width: 4.5, height: 4.5, background: '#f59e0b', boxShadow: '0 0 5px rgba(0,0,0,0.9)' }}>
+                    <div className="absolute rounded-full" style={{ left: 1.25, top: 1.25, width: 2, height: 2, background: '#ffffff' }} />
+                  </div>
+                  {/* 4 ticks — distance driven by hud.crosshairSpread */}
                   {[
-                    { x: 0, y: -hud.crosshairSpread - 10, w: 2, h: 10 },
-                    { x: 0, y: hud.crosshairSpread, w: 2, h: 10 },
-                    { x: -hud.crosshairSpread - 10, y: 0, w: 10, h: 2 },
-                    { x: hud.crosshairSpread, y: 0, w: 10, h: 2 },
+                    { x: -1.5, y: -hud.crosshairSpread - 11, w: 3, h: 11 },
+                    { x: -1.5, y: hud.crosshairSpread, w: 3, h: 11 },
+                    { x: -hud.crosshairSpread - 11, y: -1.5, w: 11, h: 3 },
+                    { x: hud.crosshairSpread, y: -1.5, w: 11, h: 3 },
                   ].map((l, idx) => (
                     <div
                       key={idx}
-                      className="absolute bg-white shadow-[0_0_3px_rgba(0,0,0,0.9)] rounded-full"
+                      className="absolute rounded-full"
+                      style={{ left: l.x, top: l.y, width: l.w, height: l.h, background: '#ffffff', boxShadow: '0 0 3px rgba(0,0,0,0.9)' }}
+                    />
+                  ))}
+                  {/* corner brackets — amber, rotate around crosshair */}
+                  {[
+                    { sx: -1, sy: -1, rot: 0 },
+                    { sx: 1, sy: -1, rot: 90 },
+                    { sx: 1, sy: 1, rot: 180 },
+                    { sx: -1, sy: 1, rot: 270 },
+                  ].map((c, idx) => (
+                    <div
+                      key={idx}
+                      className="absolute"
                       style={{
-                        width: l.w,
-                        height: l.h,
-                        left: l.x - l.w / 2,
-                        top: l.y - l.h / 2,
+                        left: c.sx * (hud.crosshairSpread + 26) - 4,
+                        top: c.sy * (hud.crosshairSpread + 26) - 4,
+                        width: 8,
+                        height: 8,
+                        borderLeft: '2px solid rgba(251,191,36,0.9)',
+                        borderTop: '2px solid rgba(251,191,36,0.9)',
+                        transform: `rotate(${c.rot}deg)`,
+                        borderRadius: 2,
                       }}
                     />
                   ))}
-                  <div className="absolute w-1 h-1 rounded-full bg-white -left-0.5 -top-0.5 shadow" />
-                </>
+                  {/* rotating outer ring — reads as a tactical reticle */}
+                  <div
+                    className="reticle-ring absolute rounded-full"
+                    style={{
+                      left: -(hud.crosshairSpread + 38),
+                      top: -(hud.crosshairSpread + 38),
+                      width: (hud.crosshairSpread + 38) * 2,
+                      height: (hud.crosshairSpread + 38) * 2,
+                      border: '1.5px dashed rgba(255,255,255,0.28)',
+                    }}
+                  />
+                </div>
               )}
             </div>
           )}

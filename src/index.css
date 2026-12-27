@@ -147,3 +147,14 @@ input[type='range']::-webkit-slider-thumb {
   0%, 15% { transform: rotate(0deg); }
   55%, 100% { transform: rotate(-90deg); }
 }
+
+@keyframes reticle-rot {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.reticle-ring {
+  animation: reticle-rot 16s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reticle-ring { animation: none; }
+}
